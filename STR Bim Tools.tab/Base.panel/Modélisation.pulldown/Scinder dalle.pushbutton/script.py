@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Scinder dalle"
 # =============================================================================
@@ -30,8 +30,10 @@ TOOL_NAME      = u"Scinder dalle"
 # Ecriture dans la maquette :
 #   - option "Conserver la dalle d'origine" (defaut) : la plus grande partie
 #     reste l'element d'origine (meme Id, IfcGUID, etiquettes, elements
-#     heberges), son esquisse est remplacee via SketchEditScope ; les autres
-#     parties sont de nouvelles dalles ;
+#     heberges), son esquisse est modifiee via SketchEditScope AVANT toute
+#     creation ; les autres parties sont de nouvelles dalles. Si Revit refuse
+#     l'esquisse, l'outil bascule sur le remplacement complet ci-dessous et
+#     le signale dans le bilan avec le texte de l'erreur Revit ;
 #   - sinon toutes les parties sont de nouvelles dalles et l'originale est
 #     supprimee (ses elements heberges avec elle).
 #   Les nouvelles dalles recoivent le type, le niveau, le caractere porteur et
@@ -151,20 +153,44 @@ try:
         return u"{0:.2f} m²".format(aire_pi2 * PI2_M2)
 
     class _Avertissements(IFailuresPreprocessor):
-        """Supprime les avertissements (chevauchement, marque en double...)."""
+        """
+        Supprime les avertissements (chevauchement, marque en double...).
+        Une erreur bloquante annule tout de suite la transaction
+        (ProceedWithRollBack) et son texte est garde dans self.erreurs.
+        Renvoyer Continue avec une erreur laisserait Revit la traiter a la fin
+        de la commande, document bloque en attendant ("changes to the document
+        are temporarily disabled").
+        """
+        def __init__(self):
+            self.erreurs = []
+
         def PreprocessFailures(self, fa):
+            grave = False
             for f in fa.GetFailureMessages():
                 if f.GetSeverity() == FailureSeverity.Warning:
                     fa.DeleteWarning(f)
+                else:
+                    grave = True
+                    try:
+                        self.erreurs.append(f.GetDescriptionText())
+                    except Exception:
+                        self.erreurs.append(u"erreur Revit")
+            if grave:
+                return FailureProcessingResult.ProceedWithRollBack
             return FailureProcessingResult.Continue
 
-    def demarrer(nom):
+    def demarrer(nom, filtre=None):
         t = Transaction(doc, nom)
         opts = t.GetFailureHandlingOptions()
-        opts.SetFailuresPreprocessor(_Avertissements())
+        opts.SetFailuresPreprocessor(filtre or _Avertissements())
         t.SetFailureHandlingOptions(opts)
         t.Start()
         return t
+
+    def texte_erreur(ex, filtre):
+        if filtre is not None and filtre.erreurs:
+            return u" ; ".join(filtre.erreurs)
+        return u"{0}".format(ex)
 
     # ======================================================================
     # Selection
@@ -781,65 +807,130 @@ try:
         echecs = copier_parametres(source, neuve)
         return neuve, echecs
 
-    def remplacer_esquisse(dalle, boucles):
-        """Remplace le contour de la dalle d'origine (SketchEditScope)."""
-        ses = SketchEditScope(doc, u"Scinder dalle - contour")
-        ses.Start(dalle.SketchId)
-        try:
-            esquisse = doc.GetElement(dalle.SketchId)
-            t = Transaction(doc, u"Scinder dalle - contour")
-            t.Start()
-            for eid in list(esquisse.GetAllElements()):
-                el = doc.GetElement(eid)
-                if isinstance(el, ModelCurve):
-                    doc.Delete(eid)
-            for b in boucles:
-                for c in b:
-                    doc.Create.NewModelCurve(c, esquisse.SketchPlane)
-            t.Commit()
-            ses.Commit(_Avertissements())
-        except Exception:
-            if ses.IsActive:
-                ses.Cancel()
-            raise
+    def _meme_courbe(c1, c2):
+        """Meme geometrie (sens indifferent) : extremites et milieu."""
+        if type(c1) != type(c2):
+            return False
+        a0, a1 = c1.GetEndPoint(0), c1.GetEndPoint(1)
+        b0, b1 = c2.GetEndPoint(0), c2.GetEndPoint(1)
+        if not ((a0.DistanceTo(b0) < 1e-6 and a1.DistanceTo(b1) < 1e-6) or
+                (a0.DistanceTo(b1) < 1e-6 and a1.DistanceTo(b0) < 1e-6)):
+            return False
+        return c1.Evaluate(0.5, True).DistanceTo(
+            c2.Evaluate(0.5, True)) < 1e-6
 
-    def scinder(analyse, garder_origine):
-        """Ecrit une dalle analysee. Retourne (ids crees, nb parametres non
-        copies, erreur)."""
-        dalle = analyse["dalle"]
-        pieces = analyse["pieces"]
-        a_creer = pieces[1:] if garder_origine else pieces
-        crees, echecs = [], 0
-        t = demarrer(u"Scinder dalle")
+    def remplacer_esquisse(dalle, boucles):
+        """
+        Remplace le contour de la dalle d'origine (SketchEditScope).
+        Les lignes d'esquisse qui restent identiques sont gardees (direction
+        de portee, contraintes) ; seules les autres sont supprimees ou
+        ajoutees. Leve une exception avec le texte de l'erreur Revit.
+        """
+        nouvelles = [c for b in boucles for c in b]
+        ses = SketchEditScope(doc, u"Scinder dalle - contour")
         try:
-            for piece in a_creer:
+            ses.Start(dalle.SketchId)
+            esquisse = doc.GetElement(dalle.SketchId)
+            filtre = _Avertissements()
+            t = demarrer(u"Scinder dalle - contour", filtre)
+            try:
+                for eid in list(esquisse.GetAllElements()):
+                    el = doc.GetElement(eid)
+                    if not isinstance(el, ModelCurve):
+                        continue
+                    geo = el.GeometryCurve
+                    garde = None
+                    for c in nouvelles:
+                        if _meme_courbe(geo, c):
+                            garde = c
+                            break
+                    if garde is not None:
+                        nouvelles.remove(garde)
+                    else:
+                        doc.Delete(eid)
+                for c in nouvelles:
+                    doc.Create.NewModelCurve(c, esquisse.SketchPlane)
+                statut = t.Commit()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise Exception(texte_erreur(ex, filtre))
+            if statut != TransactionStatus.Committed:
+                raise Exception(texte_erreur(u"lignes d'esquisse refus\u00e9es",
+                                             filtre))
+            filtre = _Avertissements()
+            try:
+                ses.Commit(filtre)
+            except Exception as ex:
+                raise Exception(texte_erreur(ex, filtre))
+            if filtre.erreurs:
+                raise Exception(u" ; ".join(filtre.erreurs))
+        finally:
+            try:
+                if ses.IsActive:
+                    ses.Cancel()
+            except Exception:
+                pass
+            try:
+                ses.Dispose()
+            except Exception:
+                pass
+
+    def creer_pieces(dalle, pieces, supprimer_origine):
+        """Cree les pieces en nouvelles dalles. Retourne (ids, nb parametres
+        non copies) ou leve une exception avec le texte de l'erreur."""
+        crees, echecs = [], 0
+        filtre = _Avertissements()
+        t = demarrer(u"Scinder dalle", filtre)
+        try:
+            for piece in pieces:
                 neuve, n = creer_dalle(dalle, piece["boucles"])
                 crees.append(neuve.Id)
                 echecs += n
-            if not garder_origine:
+            if supprimer_origine:
                 doc.Delete(dalle.Id)
-            if t.Commit() != TransactionStatus.Committed:
-                return [], 0, u"transaction refusée par Revit"
+            statut = t.Commit()
         except Exception as ex:
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()
-            return [], 0, u"{0}".format(ex)
-        if not garder_origine:
-            return crees, echecs, None
-        try:
-            remplacer_esquisse(dalle, pieces[0]["boucles"])
-        except Exception as ex:
-            # Retour arriere : on supprime les parties creees.
-            t = demarrer(u"Scinder dalle - annulation")
+            raise Exception(texte_erreur(ex, filtre))
+        if statut != TransactionStatus.Committed:
+            raise Exception(texte_erreur(u"transaction refus\u00e9e par Revit",
+                                         filtre))
+        return crees, echecs
+
+    def scinder(analyse, garder_origine):
+        """
+        Ecrit une dalle analysee. Retourne (ids, nb parametres non copies,
+        erreur, remarque).
+
+        Dalle d'origine conservee : son esquisse est modifiee EN PREMIER ; si
+        Revit la refuse, rien n'a encore ete cree et on bascule sur le
+        remplacement complet (toutes les parties en nouvelles dalles).
+        """
+        dalle = analyse["dalle"]
+        pieces = analyse["pieces"]
+        remarque = None
+        if garder_origine:
             try:
-                for eid in crees:
-                    doc.Delete(eid)
-                t.Commit()
-            except Exception:
-                if t.HasStarted() and not t.HasEnded():
-                    t.RollBack()
-            return [], 0, u"contour d'origine non modifiable : {0}".format(ex)
-        return [dalle.Id] + crees, echecs, None
+                remplacer_esquisse(dalle, pieces[0]["boucles"])
+            except Exception as ex:
+                remarque = (u"esquisse d'origine refus\u00e9e par Revit ({0}) : "
+                            u"dalle remplac\u00e9e par de nouvelles dalles"
+                            .format(ex))
+                garder_origine = False
+        a_creer = pieces[1:] if garder_origine else pieces
+        try:
+            crees, echecs = creer_pieces(dalle, a_creer, not garder_origine)
+        except Exception as ex:
+            if garder_origine:
+                return [dalle.Id], 0, (
+                    u"contour d'origine r\u00e9duit mais autres parties non "
+                    u"cr\u00e9\u00e9es ({0}) : faire Ctrl+Z".format(ex)), None
+            return [], 0, u"{0}".format(ex), remarque
+        if garder_origine:
+            return [dalle.Id] + crees, echecs, None, remarque
+        return crees, echecs, None, remarque
 
     def supprimer_lignes(lignes):
         t = demarrer(u"Scinder dalle - lignes de découpe")
@@ -1032,10 +1123,18 @@ try:
         garder = dlg.resultat["garder_origine"]
 
         lignes_bilan, tous_ids, nb_ok, nb_echecs_param = [], [], 0, 0
+        nb_remplacees = 0
         for a in analyses:
             if a["erreur"]:
                 continue
-            ids, echecs, erreur = scinder(a, garder)
+            try:
+                ids, echecs, erreur, remarque = scinder(a, garder)
+            except Exception as ex:
+                ids, echecs, erreur, remarque = [], 0, u"{0}".format(ex), None
+            if remarque:
+                lignes_bilan.append(u"\u26a0 {0} : {1}".format(a["nom"],
+                                                                remarque))
+                nb_remplacees += 1
             if erreur:
                 lignes_bilan.append(u"✖ {0} : {1}".format(a["nom"],
                                                                 erreur))
@@ -1058,6 +1157,9 @@ try:
 
         texte = u"{0} dalle(s) scindée(s), {1} dalle(s) au total " \
                 u"sélectionnée(s).".format(nb_ok, len(tous_ids))
+        if nb_remplacees:
+            texte += u"\n{0} dalle(s) n'ont pas pu garder leur \u00e9l\u00e9ment " \
+                     u"d'origine (voir le d\u00e9tail).".format(nb_remplacees)
         if nb_echecs_param:
             texte += u"\n{0} paramètre(s) n'ont pas pu être " \
                      u"recopié(s) : à contrôler.".format(
