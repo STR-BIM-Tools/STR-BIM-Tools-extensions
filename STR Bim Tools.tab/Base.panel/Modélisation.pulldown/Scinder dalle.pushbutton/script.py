@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.3"
+SCRIPT_VERSION = "1.0.4"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Scinder dalle"
 # =============================================================================
@@ -253,6 +253,8 @@ try:
             Transform.CreateTranslation(XYZ(0, 0, dz)))
 
     def est_horizontale(courbe):
+        """Courbe BORNEE (passer d'abord par courbes_bornees : un cercle
+        complet est un arc non borne, sans GetEndPoint)."""
         z = courbe.GetEndPoint(0).Z
         for p in courbe.Tessellate():
             if abs(p.Z - z) > 1e-6:
@@ -550,14 +552,15 @@ try:
         courbes, messages = [], []
         for el in lignes:
             c = el.GeometryCurve
-            if c is None or not est_horizontale(c):
-                messages.append(u"Ligne {0} ignorée : pas horizontale."
-                                .format(id_value(el.Id)))
-                continue
-            morceaux = courbes_bornees(c)
+            morceaux = courbes_bornees(c) if c is not None else []
             if not morceaux:
                 messages.append(u"Ligne {0} ignorée : courbe fermée "
                                 u"non gérée.".format(id_value(el.Id)))
+                continue
+            if not all(est_horizontale(m) for m in morceaux):
+                messages.append(u"Ligne {0} ignorée : pas horizontale."
+                                .format(id_value(el.Id)))
+                continue
             for m in morceaux:
                 courbes.append(translater_z(m, 0.0))
         decoupes = [Decoupe(ch["courbes"], ch["fermee"])
@@ -848,7 +851,7 @@ try:
 
     def _meme_courbe(c1, c2):
         """Meme geometrie (sens indifferent) : extremites et milieu."""
-        if type(c1) != type(c2):
+        if type(c1) != type(c2) or not c1.IsBound or not c2.IsBound:
             return False
         a0, a1 = c1.GetEndPoint(0), c1.GetEndPoint(1)
         b0, b1 = c2.GetEndPoint(0), c2.GetEndPoint(1)
