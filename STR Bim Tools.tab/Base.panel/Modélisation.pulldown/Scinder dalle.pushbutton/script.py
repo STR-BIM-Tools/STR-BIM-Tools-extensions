@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.1"
+SCRIPT_VERSION = "1.0.2"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Scinder dalle"
 # =============================================================================
@@ -37,6 +37,8 @@ TOOL_NAME      = u"Scinder dalle"
 #   - sinon toutes les parties sont de nouvelles dalles et l'originale est
 #     supprimee (ses elements heberges avec elle).
 #   Les nouvelles dalles recoivent le type, le niveau, le caractere porteur et
+#   sens de portee de l'originale (Floor.SpanDirectionAngle, relu apres
+#   ecriture et signale au bilan s'il n'a pas pu etre reporte), et
 #   tous les parametres d'occurrence modifiables de l'originale (decalage,
 #   phases, sous-projet, commentaires, #STR_..., marque), sauf l'IfcGUID.
 #
@@ -795,7 +797,41 @@ try:
                 break
         return len(echecs)
 
-    def creer_dalle(source, boucles):
+    # Dalles dont le sens de portee n'a pas pu etre reporte (bilan).
+    _PORTEE_PERDUE = []
+
+    def angle_portee(dalle):
+        """Angle du sens de portee (radians), None si illisible."""
+        try:
+            return float(dalle.SpanDirectionAngle)
+        except Exception:
+            return None
+
+    def _meme_angle(a, b):
+        """Le symbole de portee est bidirectionnel : egalite modulo pi."""
+        d = (a - b) % math.pi
+        return d < 1e-6 or math.pi - d < 1e-6
+
+    def reporter_portee(dalle, angle, nom):
+        """Remet le sens de portee de l'originale (transaction ouverte).
+        Floor.Create l'aligne sinon sur la premiere ligne du contour, et une
+        esquisse modifiee peut le deplacer."""
+        if angle is None:
+            return
+        actuel = angle_portee(dalle)
+        if actuel is not None and _meme_angle(actuel, angle):
+            return
+        try:
+            dalle.SpanDirectionAngle = angle
+            doc.Regenerate()
+            actuel = angle_portee(dalle)
+            if actuel is not None and _meme_angle(actuel, angle):
+                return
+        except Exception:
+            pass
+        _PORTEE_PERDUE.append(nom)
+
+    def creer_dalle(source, boucles, angle=None):
         lst = List[CurveLoop]()
         for b in boucles:
             lst.Add(boucle(b))
@@ -805,6 +841,8 @@ try:
         neuve = Floor.Create(doc, lst, source.GetTypeId(), source.LevelId,
                              porteur, None, 0.0)
         echecs = copier_parametres(source, neuve)
+        reporter_portee(neuve, angle, u"{0} (nouvelle partie {1})".format(
+            nom_dalle(source), id_value(neuve.Id)))
         return neuve, echecs
 
     def _meme_courbe(c1, c2):
@@ -876,7 +914,7 @@ try:
             except Exception:
                 pass
 
-    def creer_pieces(dalle, pieces, supprimer_origine):
+    def creer_pieces(dalle, pieces, supprimer_origine, angle):
         """Cree les pieces en nouvelles dalles. Retourne (ids, nb parametres
         non copies) ou leve une exception avec le texte de l'erreur."""
         crees, echecs = [], 0
@@ -884,7 +922,7 @@ try:
         t = demarrer(u"Scinder dalle", filtre)
         try:
             for piece in pieces:
-                neuve, n = creer_dalle(dalle, piece["boucles"])
+                neuve, n = creer_dalle(dalle, piece["boucles"], angle)
                 crees.append(neuve.Id)
                 echecs += n
             if supprimer_origine:
@@ -911,9 +949,18 @@ try:
         dalle = analyse["dalle"]
         pieces = analyse["pieces"]
         remarque = None
+        angle = angle_portee(dalle)
         if garder_origine:
             try:
                 remplacer_esquisse(dalle, pieces[0]["boucles"])
+                t = demarrer(u"Scinder dalle - sens de port\u00e9e")
+                try:
+                    reporter_portee(dalle, angle, nom_dalle(dalle))
+                    t.Commit()
+                except Exception:
+                    if t.HasStarted() and not t.HasEnded():
+                        t.RollBack()
+                    _PORTEE_PERDUE.append(nom_dalle(dalle))
             except Exception as ex:
                 remarque = (u"esquisse d'origine refus\u00e9e par Revit ({0}) : "
                             u"dalle remplac\u00e9e par de nouvelles dalles"
@@ -921,7 +968,8 @@ try:
                 garder_origine = False
         a_creer = pieces[1:] if garder_origine else pieces
         try:
-            crees, echecs = creer_pieces(dalle, a_creer, not garder_origine)
+            crees, echecs = creer_pieces(dalle, a_creer, not garder_origine,
+                                         angle)
         except Exception as ex:
             if garder_origine:
                 return [dalle.Id], 0, (
@@ -1160,6 +1208,12 @@ try:
         if nb_remplacees:
             texte += u"\n{0} dalle(s) n'ont pas pu garder leur \u00e9l\u00e9ment " \
                      u"d'origine (voir le d\u00e9tail).".format(nb_remplacees)
+        if _PORTEE_PERDUE:
+            texte += u"\nSens de port\u00e9e non report\u00e9 sur {0} dalle(s) : " \
+                     u"\u00e0 v\u00e9rifier (voir le d\u00e9tail).".format(
+                         len(_PORTEE_PERDUE))
+            lignes_bilan.append(u"Sens de port\u00e9e \u00e0 v\u00e9rifier :")
+            lignes_bilan.extend(u"  - " + n for n in _PORTEE_PERDUE)
         if nb_echecs_param:
             texte += u"\n{0} paramètre(s) n'ont pas pu être " \
                      u"recopié(s) : à contrôler.".format(
