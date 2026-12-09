@@ -1,5 +1,5 @@
 title: Scinder dalle
 tooltip: "Scinde une ou plusieurs dalles le long de lignes de modèle ou de détail (ligne, polyligne ou boucle fermée). Les parties gardent le type, le niveau et les paramètres de la dalle d'origine."
 author: Tony VARIN
-version: 1.0.2
+version: 1.0.3
 min_revit_ver: 2024

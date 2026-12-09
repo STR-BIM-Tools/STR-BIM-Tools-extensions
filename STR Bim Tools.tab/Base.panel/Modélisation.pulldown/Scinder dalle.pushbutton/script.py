@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.2"
+SCRIPT_VERSION = "1.0.3"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Scinder dalle"
 # =============================================================================
@@ -28,15 +28,16 @@ TOOL_NAME      = u"Scinder dalle"
 #      et arcs d'origine conserves, segments alignes refusionnes.
 #
 # Ecriture dans la maquette :
-#   - option "Conserver la dalle d'origine" (defaut) : la plus grande partie
-#     reste l'element d'origine (meme Id, IfcGUID, etiquettes, elements
-#     heberges), son esquisse est modifiee via SketchEditScope AVANT toute
-#     creation ; les autres parties sont de nouvelles dalles. Si Revit refuse
-#     l'esquisse, l'outil bascule sur le remplacement complet ci-dessous et
-#     le signale dans le bilan avec le texte de l'erreur Revit ;
-#   - sinon toutes les parties sont de nouvelles dalles et l'originale est
-#     supprimee (ses elements heberges avec elle).
-#   Les nouvelles dalles recoivent le type, le niveau, le caractere porteur et
+#   - par defaut, toutes les parties sont de nouvelles dalles et l'originale
+#     est supprimee (ses elements heberges avec elle) ;
+#   - option "Conserver la dalle d'origine" (experimentale, decochee par
+#     defaut depuis 1.0.3 : un refus d'esquisse a fait tomber Revit) : la plus
+#     grande partie reste l'element d'origine (meme Id, IfcGUID, etiquettes,
+#     elements heberges), son esquisse est modifiee via SketchEditScope AVANT
+#     toute creation, en recyclant ses lignes pour garder le sens de portee.
+#     Si Revit refuse l'esquisse, bascule sur le remplacement complet, signale
+#     au bilan avec le texte de l'erreur Revit.
+#   Les nouvelles dalles recoivent le type, le niveau, le caractere porteur, le
 #   sens de portee de l'originale (Floor.SpanDirectionAngle, relu apres
 #   ecriture et signale au bilan s'il n'a pas pu etre reporte), et
 #   tous les parametres d'occurrence modifiables de l'originale (decalage,
@@ -857,12 +858,102 @@ try:
         return c1.Evaluate(0.5, True).DistanceTo(
             c2.Evaluate(0.5, True)) < 1e-6
 
+    def _meme_support(c1, c2):
+        """Meme droite porteuse (deux droites alignees) ou meme cercle."""
+        if isinstance(c1, Line) and isinstance(c2, Line):
+            d1 = c1.Direction
+            if d1.CrossProduct(c2.Direction).GetLength() > 1e-9:
+                return False
+            v = c2.GetEndPoint(0) - c1.GetEndPoint(0)
+            return v.CrossProduct(d1).GetLength() < 1e-6
+        if isinstance(c1, Arc) and isinstance(c2, Arc):
+            return (c1.Center.DistanceTo(c2.Center) < 1e-6 and
+                    abs(c1.Radius - c2.Radius) < 1e-6)
+        return False
+
+    def _parallele(courbe, direction):
+        return (direction is not None and isinstance(courbe, Line) and
+                courbe.Direction.CrossProduct(direction).GetLength() < 1e-6)
+
+    def reutiliser_lignes(anciennes, nouvelles, angle):
+        """
+        Fait correspondre les lignes d'esquisse existantes au nouveau contour
+        (transaction ouverte, dans le SketchEditScope). Retourne les courbes
+        qui restent a creer.
+
+        Revit refuse une esquisse de plancher sans sens de portee ("Le sens
+        de portee du plancher n'est pas specifie") : la ligne qui le porte ne
+        doit jamais etre supprimee. L'API ne dit pas quelle ligne le porte, on
+        supprime donc le moins possible et on RECYCLE les lignes existantes
+        (SetGeometryCurve garde l'element et son sens de portee) :
+          1. ligne identique                 -> gardee telle quelle ;
+          2. meme droite / meme cercle       -> raccourcie ;
+          3. ligne parallele a la portee     -> recyclee en priorite ;
+          4. autres lignes de meme nature    -> recyclees ;
+          5. surplus d'anciennes lignes      -> supprime (les paralleles a la
+             portee en dernier) ; manque     -> lignes creees.
+        """
+        nouvelles = list(nouvelles)
+        direction = None
+        if angle is not None:
+            direction = XYZ(math.cos(angle), math.sin(angle), 0.0)
+        restantes = []
+        for el in anciennes:
+            geo = el.GeometryCurve
+            trouve = None
+            for c in nouvelles:
+                if _meme_courbe(geo, c):
+                    trouve = c
+                    break
+            if trouve is not None:
+                nouvelles.remove(trouve)
+            else:
+                restantes.append(el)
+
+        def recycler(el, c):
+            try:
+                el.SetGeometryCurve(c, True)
+                nouvelles.remove(c)
+                return True
+            except Exception:
+                return False
+
+        libres = []
+        for el in restantes:
+            geo = el.GeometryCurve
+            fait = False
+            for c in list(nouvelles):
+                if _meme_support(geo, c) and recycler(el, c):
+                    fait = True
+                    break
+            if not fait:
+                libres.append(el)
+
+        libres.sort(key=lambda e: 0 if _parallele(e.GeometryCurve,
+                                                  direction) else 1)
+        a_supprimer = []
+        for el in libres:
+            geo = el.GeometryCurve
+            candidates = [c for c in nouvelles if type(c) == type(geo)]
+            candidates.sort(key=lambda c: 0 if _parallele(c, direction)
+                            else 1)
+            fait = False
+            for c in candidates:
+                if recycler(el, c):
+                    fait = True
+                    break
+            if not fait:
+                a_supprimer.append(el)
+        for el in a_supprimer:
+            doc.Delete(el.Id)
+        return nouvelles
+
     def remplacer_esquisse(dalle, boucles):
         """
         Remplace le contour de la dalle d'origine (SketchEditScope).
-        Les lignes d'esquisse qui restent identiques sont gardees (direction
-        de portee, contraintes) ; seules les autres sont supprimees ou
-        ajoutees. Leve une exception avec le texte de l'erreur Revit.
+        Les lignes d'esquisse existantes sont gardees ou recyclees (voir
+        reutiliser_lignes). Leve une exception avec le texte de l'erreur
+        Revit.
         """
         nouvelles = [c for b in boucles for c in b]
         ses = SketchEditScope(doc, u"Scinder dalle - contour")
@@ -872,20 +963,13 @@ try:
             filtre = _Avertissements()
             t = demarrer(u"Scinder dalle - contour", filtre)
             try:
+                anciennes = []
                 for eid in list(esquisse.GetAllElements()):
                     el = doc.GetElement(eid)
-                    if not isinstance(el, ModelCurve):
-                        continue
-                    geo = el.GeometryCurve
-                    garde = None
-                    for c in nouvelles:
-                        if _meme_courbe(geo, c):
-                            garde = c
-                            break
-                    if garde is not None:
-                        nouvelles.remove(garde)
-                    else:
-                        doc.Delete(eid)
+                    if isinstance(el, ModelCurve):
+                        anciennes.append(el)
+                nouvelles = reutiliser_lignes(anciennes, nouvelles,
+                                              angle_portee(dalle))
                 for c in nouvelles:
                     doc.Create.NewModelCurve(c, esquisse.SketchPlane)
                 statut = t.Commit()
@@ -904,13 +988,11 @@ try:
             if filtre.erreurs:
                 raise Exception(u" ; ".join(filtre.erreurs))
         finally:
+            # Pas de Dispose() : appele alors que Revit affiche encore l'erreur
+            # d'esquisse, il peut faire tomber Revit.
             try:
                 if ses.IsActive:
                     ses.Cancel()
-            except Exception:
-                pass
-            try:
-                ses.Dispose()
             except Exception:
                 pass
 
@@ -936,6 +1018,9 @@ try:
             raise Exception(texte_erreur(u"transaction refus\u00e9e par Revit",
                                          filtre))
         return crees, echecs
+
+    # Rempli quand Revit bloque le document (erreur d'esquisse en attente).
+    _DOC_BLOQUE = []
 
     def scinder(analyse, garder_origine):
         """
@@ -975,7 +1060,16 @@ try:
                 return [dalle.Id], 0, (
                     u"contour d'origine r\u00e9duit mais autres parties non "
                     u"cr\u00e9\u00e9es ({0}) : faire Ctrl+Z".format(ex)), None
-            return [], 0, u"{0}".format(ex), remarque
+            texte = u"{0}".format(ex)
+            if u"temporarily disabled" in texte or u"read-only" in texte or \
+                    u"temporairement" in texte:
+                _DOC_BLOQUE.append(True)
+                texte = (u"Revit a laiss\u00e9 l'esquisse en erreur. Cliquer "
+                         u"\u00ab Quitter l'esquisse \u00bb dans la fen\u00eatre "
+                         u"Revit (rien n'est modifi\u00e9), puis relancer "
+                         u"l'outil en d\u00e9cochant \u00ab Conserver la dalle "
+                         u"d'origine \u00bb")
+            return [], 0, texte, remarque
         if garder_origine:
             return [dalle.Id] + crees, echecs, None, remarque
         return crees, echecs, None, remarque
@@ -1082,8 +1176,9 @@ try:
             Grid.SetRow(gb, 3)
             corps.Children.Add(gb)
             self.cb_garder = str_ui.checkbox(
-                u"Conserver la dalle d'origine pour la plus grande partie",
-                coche=prefs.get("garder_origine", True),
+                u"Conserver la dalle d'origine pour la plus grande partie "
+                u"(exp\u00e9rimental)",
+                coche=prefs.get("garder_origine_v2", False),
                 infobulle=u"La plus grande partie garde l'Id, l'IfcGUID, les "
                           u"étiquettes et les éléments "
                           u"hébergés de la dalle d'origine. Sinon, "
@@ -1113,7 +1208,7 @@ try:
 
         def _on_ok(self, sender, args):
             self.resultat = {
-                "garder_origine": bool(self.cb_garder.IsChecked),
+                "garder_origine_v2": bool(self.cb_garder.IsChecked),
                 "supprimer_lignes": bool(self.cb_lignes.IsChecked),
             }
             self.Close()
@@ -1168,12 +1263,16 @@ try:
             return
         prefs.update(dlg.resultat)
         sauver_prefs(prefs)
-        garder = dlg.resultat["garder_origine"]
+        garder = dlg.resultat["garder_origine_v2"]
 
         lignes_bilan, tous_ids, nb_ok, nb_echecs_param = [], [], 0, 0
         nb_remplacees = 0
         for a in analyses:
             if a["erreur"]:
+                continue
+            if _DOC_BLOQUE:
+                lignes_bilan.append(u"\u2716 {0} : non trait\u00e9e (document "
+                                    u"bloqu\u00e9 par Revit)".format(a["nom"]))
                 continue
             try:
                 ids, echecs, erreur, remarque = scinder(a, garder)
