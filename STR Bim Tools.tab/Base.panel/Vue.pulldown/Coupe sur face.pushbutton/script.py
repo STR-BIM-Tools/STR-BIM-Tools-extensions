@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.6.1"
+SCRIPT_VERSION = "1.7.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -29,10 +29,16 @@ TOOL_NAME      = "Coupe sur face"
 #                            -> coupe alignee sur le grand cote de la face
 #   4. Nommage STR_Coupe_Face_XXX (XXX = 001, 002, ...) puis ouverture.
 #
-# Gabarit de vue : choisi dans la barre parmi tous les gabarits du projet
-# (dernier choix memorise par son nom). "(aucun)" retire aussi le gabarit
-# que le type de coupe poserait d'office. Si le gabarit pilote l'echelle,
-# c'est lui qui gagne et l'outil le signale.
+# Deux gabarits de vue au choix dans la barre (tous les gabarits du projet,
+# derniers choix memorises par leur nom) :
+#   - "1er gabarit"    : applique UNE FOIS (proprietes copiees, comme
+#                        "Appliquer les proprietes du gabarit"), puis
+#                        detache ; typiquement un gabarit de filtres ;
+#   - "Gabarit final"  : associe a la vue et conserve pour le rendu.
+# Le gabarit final doit laisser les filtres non pilotes, sinon il ecrase
+# ceux du 1er gabarit : l'outil le signale. "(aucun)" en gabarit final
+# retire aussi le gabarit que le type de coupe poserait d'office. Si le
+# gabarit final pilote l'echelle, c'est lui qui gagne (signale aussi).
 #
 # Valeurs par defaut (si prefs.json absent ou illisible) :
 #   offset_face_cm     5 cm  retrait du plan de coupe devant la face
@@ -206,6 +212,15 @@ try:
         out.sort(key=lambda x: x[0].lower())
         return out
 
+    def pilote_filtres(gabarit):
+        """True si le gabarit pilote les filtres (case cochee dans Revit)."""
+        try:
+            fid = ElementId(BuiltInParameter.VIS_GRAPHICS_FILTERS)
+            libres = gabarit.GetNonControlledTemplateParameterIds()
+            return not any(i.IntegerValue == fid.IntegerValue for i in libres)
+        except Exception:
+            return False
+
     class BarreOptions(object):
         def __init__(self, prefs):
             self.prefs = prefs
@@ -274,24 +289,20 @@ try:
                 sp.Children.Add(str_ui.texte(u"cm", marge=Thickness(3, 0, 12, 0)))
                 self.zones[cle] = z
 
-            # Gabarit de vue
+            # Gabarits de vue : 1er (applique une fois) puis final (associe)
             items = [(SANS_GABARIT, None)] + gabarits_vue(doc)
-            sp.Children.Add(str_ui.texte(u"Gabarit :",
-                                         marge=Thickness(0, 0, 4, 0)))
-            self.cb_gabarit = str_ui.combo(
-                items, 0, 200,
-                u"Gabarit de vue appliqué à la coupe.\n"
-                u"(aucun) : pas de gabarit, l'échelle de la vue active est "
-                u"conservée.")
-            self.cb_gabarit.Height = 20
-            self.cb_gabarit.VerticalAlignment = SW.VerticalAlignment.Center
-            dernier = prefs.get("gabarit", SANS_GABARIT)
-            for i in range(self.cb_gabarit.Items.Count):
-                if self.cb_gabarit.Items[i].Content == dernier:
-                    self.cb_gabarit.SelectedIndex = i
-                    break
-            self.cb_gabarit.Margin = Thickness(0, 0, 12, 0)
-            sp.Children.Add(self.cb_gabarit)
+            self.cb_premier = self._combo_gabarit(
+                sp, items, u"1er gabarit :", "gabarit_premier",
+                u"Appliqué une seule fois à la création (propriétés copiées "
+                u"dans la vue, sans rester associé).\n"
+                u"Typiquement un gabarit qui ne contient que les filtres.")
+            self.cb_gabarit = self._combo_gabarit(
+                sp, items, u"Gabarit final :", "gabarit",
+                u"Associé à la vue et conservé pour le rendu final.\n"
+                u"Il doit laisser les filtres non pilotés pour garder ceux "
+                u"du 1er gabarit.\n"
+                u"(aucun) : pas de gabarit associé, l'échelle de la vue "
+                u"active est conservée.")
 
             b = str_ui.small_btn(u"Défauts", self._defauts,
                                  u"Remettre 5 / 5 / 50 cm")
@@ -374,12 +385,32 @@ try:
                 valeurs[cle] = v
             return valeurs, None
 
-        def gabarit(self):
-            """(nom, ElementId ou None) du gabarit choisi."""
-            it = self.cb_gabarit.SelectedItem
+        def _combo_gabarit(self, sp, items, libelle, cle_pref, infobulle):
+            t = str_ui.texte(libelle, marge=Thickness(0, 0, 4, 0))
+            t.ToolTip = infobulle
+            sp.Children.Add(t)
+            cb = str_ui.combo(items, 0, 180, infobulle)
+            cb.Height = 20
+            cb.VerticalAlignment = SW.VerticalAlignment.Center
+            dernier = self.prefs.get(cle_pref, SANS_GABARIT)
+            for i in range(cb.Items.Count):
+                if cb.Items[i].Content == dernier:
+                    cb.SelectedIndex = i
+                    break
+            cb.Margin = Thickness(0, 0, 12, 0)
+            sp.Children.Add(cb)
+            return cb
+
+        @staticmethod
+        def _choix(cb):
+            it = cb.SelectedItem
             if it is None:
                 return SANS_GABARIT, None
             return it.Content, it.Tag
+
+        def gabarits(self):
+            """((nom, id) du 1er gabarit, (nom, id) du gabarit final)."""
+            return self._choix(self.cb_premier), self._choix(self.cb_gabarit)
 
     # Valeurs par defaut ; remplacees dans main() par celles du bandeau
     OFFSET_FACE_FT  = 0.05 * M2FT
@@ -836,8 +867,10 @@ try:
             except OperationCanceledException:
                 ref = None
             reglages, erreur = barre.lire()
-            gabarit_nom, gabarit_id = barre.gabarit()
+            (premier_nom, premier_id), (gabarit_nom, gabarit_id) = \
+                barre.gabarits()
             prefs.update(barre.position())
+            prefs["gabarit_premier"] = premier_nom
             prefs["gabarit"] = gabarit_nom
             if reglages is not None:
                 prefs.update(reglages)
@@ -1011,17 +1044,34 @@ try:
 
             vue.Name = nom_vue
 
-            # Gabarit : pose avant l'echelle ; s'il pilote l'echelle, il
-            # gagne et l'ecart est signale juste en dessous.
-            if gabarit_id is None:
+            # Ordre : 1) vue detachee de tout gabarit (CreateSection peut
+            # poser d'office celui du type de coupe, qui ecraserait le 1er
+            # gabarit) ; 2) 1er gabarit copie une fois ; 3) gabarit final
+            # associe, avant l'echelle : s'il pilote l'echelle, il gagne et
+            # l'ecart est signale juste en dessous.
+            try:
+                vue.ViewTemplateId = ElementId.InvalidElementId
+            except Exception:
+                pass
+
+            if premier_id is not None:
                 try:
-                    vue.ViewTemplateId = ElementId.InvalidElementId
-                except Exception:
-                    pass
-            else:
+                    vue.ApplyViewTemplateParameters(doc.GetElement(premier_id))
+                except Exception as ex_gab:
+                    alertes.append(u"1er gabarit '{}' non applique ({})".format(
+                        premier_nom, ex_gab))
+
+            if gabarit_id is not None:
                 try:
                     if vue.IsValidViewTemplate(gabarit_id):
                         vue.ViewTemplateId = gabarit_id
+                        if premier_id is not None and \
+                                pilote_filtres(doc.GetElement(gabarit_id)):
+                            alertes.append(
+                                u"le gabarit final '{}' pilote aussi les "
+                                u"filtres : ceux du 1er gabarit '{}' ne "
+                                u"s'appliquent pas".format(
+                                    gabarit_nom, premier_nom))
                     else:
                         alertes.append(u"gabarit '{}' refuse par Revit pour "
                                        u"cette vue".format(gabarit_nom))
