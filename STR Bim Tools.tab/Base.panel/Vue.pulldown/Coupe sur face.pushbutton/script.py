@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.3.0"
+SCRIPT_VERSION = "1.4.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -10,6 +10,7 @@ TOOL_NAME      = "Coupe sur face"
 # du modele courant ou d'une maquette liee.
 #
 # Workflow :
+#   0. Bandeau de reglage des trois distances (Entree = valider)
 #   1. Clic sur la face d'un objet (vue en plan, coupe, elevation ou 3D)
 #   2. La face est retrouvee dans la geometrie de l'element ; sa normale au
 #      point cliquee donne le sens de regard (on regarde la face de face)
@@ -17,8 +18,9 @@ TOOL_NAME      = "Coupe sur face"
 #        - plan de coupe   : 5 cm devant la face, cote exterieur
 #        - fond de vue     : 5 cm au-dela du point le plus profond de l'objet
 #        - cadrage         : contour de la face projete + 50 cm de chaque cote
-#        (les trois distances se reglent par Shift+clic sur le bouton :
-#         config.py, enregistrees dans prefs.json a cote du script)
+#        (les trois distances sont demandees dans un bandeau a chaque
+#         lancement, preremplies avec les dernieres valeurs, memorisees dans
+#         prefs.json a cote du script)
 #        - echelle         : celle de la vue dans laquelle on a clique
 #        - orientation     : face verticale ou inclinee -> Z en haut ;
 #                            face horizontale (dessus / dessous de dalle)
@@ -58,6 +60,15 @@ try:
     import io
     import json
 
+    clr.AddReference("PresentationFramework")
+    clr.AddReference("PresentationCore")
+    clr.AddReference("WindowsBase")
+    import System.Windows as SW
+    from System.Windows import Thickness
+    from System.Windows.Controls import Grid, StackPanel
+
+    import str_ui
+
     from Autodesk.Revit.DB import (
         FilteredElementCollector, Transaction, TransactionStatus,
         XYZ, Transform, BoundingBoxXYZ, Options, ViewDetailLevel,
@@ -83,38 +94,167 @@ try:
     # -----------------------------------------------------------------------
     M2FT            = 3.28084
 
-    # Distances reglables (Shift+clic -> config.py), en cm dans prefs.json.
-    # Memes cles, memes defauts et memes bornes que config.py.
+    # Distances reglables dans le bandeau de lancement, en cm dans
+    # prefs.json (par poste, ignore par git).
     _PREFS_FILE = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "prefs.json")
-    DEFAUTS_CM = {
-        "offset_face_cm":   5.0,
-        "au_dela_objet_cm": 5.0,
-        "marge_cadre_cm":   50.0,
-    }
+    # (cle, libelle, infobulle, defaut en cm)
+    CHAMPS = [
+        ("offset_face_cm",
+         u"Distance depuis la face",
+         u"Retrait du plan de coupe devant la face cliquée (côté extérieur).",
+         5.0),
+        ("au_dela_objet_cm",
+         u"Distance au-delà de l'objet",
+         u"Fond de vue : distance au-delà du point le plus profond de "
+         u"l'objet, derrière la face.",
+         5.0),
+        ("marge_cadre_cm",
+         u"Distance au-delà du périmètre de la face",
+         u"Marge du cadrage autour du contour de la face, de chaque côté.",
+         50.0),
+    ]
     MAX_CM = 1000.0
 
-    def lire_reglages_cm():
+    def load_prefs():
         try:
             with io.open(_PREFS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                return json.load(f)
         except Exception:
-            data = {}
-        out = {}
-        for cle, defaut in DEFAUTS_CM.items():
+            return {}
+
+    def save_prefs(data):
+        try:
+            txt = json.dumps(data, ensure_ascii=False, indent=2)
+            if isinstance(txt, bytes):        # IronPython 2.7 : json rend un str
+                txt = txt.decode("utf-8")
+            with io.open(_PREFS_FILE, "w", encoding="utf-8") as f:
+                f.write(txt)
+        except Exception:
+            pass
+
+    def lire_cm(texte):
+        """'5', '5,5' ou '5.5' -> float ; None si invalide ou hors bornes."""
+        try:
+            v = float(texte.strip().replace(u",", u"."))
+        except Exception:
+            return None
+        if v < 0.0 or v > MAX_CM:
+            return None
+        return v
+
+    def fmt_cm(v):
+        return (u"{:g}".format(v)).replace(u".", u",")
+
+    def demander_reglages():
+        """
+        Bandeau de lancement : trois distances en cm, preremplies avec les
+        dernieres valeurs. Entree = Cliquer la face, Echap = Annuler.
+        Retourne le dict {cle: cm} (enregistre dans prefs.json) ou None.
+        """
+        prefs = load_prefs()
+        resultat = [None]
+
+        win = SW.Window()
+        win.Title = TOOL_NAME
+        win.SizeToContent = SW.SizeToContent.WidthAndHeight
+        win.ResizeMode = SW.ResizeMode.NoResize
+        win.WindowStartupLocation = SW.WindowStartupLocation.CenterScreen
+        win.Background = str_ui.couleur("fond")
+
+        root = Grid()
+        for h in ("auto", "auto", "auto"):
+            root.RowDefinitions.Add(str_ui.rd(h))
+
+        titre = str_ui.barre_titre(u"Coupe sur face  |  Réglages")
+        Grid.SetRow(titre, 0)
+        root.Children.Add(titre)
+
+        corps = StackPanel()
+        corps.Margin = Thickness(14, 10, 14, 6)
+        gb = str_ui.group_box()
+        sp = StackPanel()
+        zones = {}
+        for cle, libelle, infobulle, defaut in CHAMPS:
+            v = prefs.get(cle, defaut)
             try:
-                v = float(data.get(cle, defaut))
+                v = float(v)
                 if not (0.0 <= v <= MAX_CM):
                     v = defaut
             except Exception:
                 v = defaut
-            out[cle] = v
-        return out
+            z = str_ui.zone_texte(70, fmt_cm(v))
+            z.ToolTip = infobulle
+            ligne = str_ui.ligne_champ(libelle, z, 250)
+            ligne.Children.Add(str_ui.texte(u"  cm"))
+            ligne.ToolTip = infobulle
+            sp.Children.Add(ligne)
+            zones[cle] = z
+        gb.Child = sp
+        corps.Children.Add(gb)
+        corps.Children.Add(str_ui.texte(
+            u"Entrée : cliquer la face.  Défauts : 5 / 5 / 50 cm.",
+            taille=10, brush=str_ui.couleur("texte_gris")))
+        Grid.SetRow(corps, 1)
+        root.Children.Add(corps)
 
-    REGLAGES_CM     = lire_reglages_cm()
-    OFFSET_FACE_FT  = REGLAGES_CM["offset_face_cm"] / 100.0 * M2FT
-    DEPTH_BEYOND_FT = REGLAGES_CM["au_dela_objet_cm"] / 100.0 * M2FT
-    MARGE_CADRE_FT  = REGLAGES_CM["marge_cadre_cm"] / 100.0 * M2FT
+        def defauts(s, e):
+            for cle, _l, _i, defaut in CHAMPS:
+                zones[cle].Text = fmt_cm(defaut)
+
+        def valider(s, e):
+            valeurs = {}
+            for cle, libelle, _i, _d in CHAMPS:
+                v = lire_cm(zones[cle].Text)
+                if v is None:
+                    SW.MessageBox.Show(
+                        u"{} : valeur invalide.\nEntrez un nombre entre 0 et "
+                        u"{:g} cm.".format(libelle, MAX_CM),
+                        TOOL_NAME, SW.MessageBoxButton.OK,
+                        SW.MessageBoxImage.Warning)
+                    zones[cle].Focus()
+                    zones[cle].SelectAll()
+                    return
+                valeurs[cle] = v
+            data = load_prefs()
+            data.update(valeurs)
+            save_prefs(data)
+            resultat[0] = valeurs
+            win.Close()
+
+        footer, sp_btns, grid_f = str_ui.make_footer(SCRIPT_VERSION)
+        b_def = str_ui.footer_btn(u"Défauts", "secondaire", 80, defauts)
+        b_def.Foreground = str_ui.couleur("texte")
+        b_ok = str_ui.footer_btn(u"Cliquer la face", "appliquer", 120, valider)
+        b_ok.IsDefault = True
+        b_ok.Margin = Thickness(6, 0, 0, 0)
+        b_ko = str_ui.footer_btn(u"Annuler", "annuler", 80,
+                                 lambda s, e: win.Close())
+        b_ko.IsCancel = True
+        b_ko.Margin = Thickness(6, 0, 0, 0)
+        for b in (b_def, b_ok, b_ko):
+            sp_btns.Children.Add(b)
+        grid_f.Children.Add(sp_btns)
+        footer.MinWidth = 430
+        Grid.SetRow(footer, 2)
+        root.Children.Add(footer)
+
+        win.Content = root
+
+        def au_chargement(s, e):
+            z = zones[CHAMPS[0][0]]
+            z.Focus()
+            z.SelectAll()
+        win.Loaded += au_chargement
+
+        win.ShowDialog()
+        return resultat[0]
+
+    # Valeurs par defaut ; remplacees dans main() par celles du bandeau
+    OFFSET_FACE_FT  = 0.05 * M2FT
+    DEPTH_BEYOND_FT = 0.05 * M2FT
+    MARGE_CADRE_FT  = 0.50 * M2FT
+    REGLAGES_CM     = dict((c[0], c[3]) for c in CHAMPS)
 
     TOL_FACE_FT     = 0.01 * M2FT   # 1 cm : faces a egalite sous le clic
     LIMITE_HORIZ    = 0.95          # |n.Z| au-dela : face consideree horizontale
@@ -543,6 +683,18 @@ try:
             message(u"Lancez l'outil depuis une vue en plan, une coupe, une "
                     u"elevation ou une vue 3D.")
             return
+
+        # ---------------------------------------------------------------- #
+        # 0. Bandeau de reglage                                             #
+        # ---------------------------------------------------------------- #
+        global OFFSET_FACE_FT, DEPTH_BEYOND_FT, MARGE_CADRE_FT, REGLAGES_CM
+        reglages = demander_reglages()
+        if reglages is None:
+            return
+        REGLAGES_CM     = reglages
+        OFFSET_FACE_FT  = reglages["offset_face_cm"] / 100.0 * M2FT
+        DEPTH_BEYOND_FT = reglages["au_dela_objet_cm"] / 100.0 * M2FT
+        MARGE_CADRE_FT  = reglages["marge_cadre_cm"] / 100.0 * M2FT
 
         try:
             echelle = active_view.Scale
