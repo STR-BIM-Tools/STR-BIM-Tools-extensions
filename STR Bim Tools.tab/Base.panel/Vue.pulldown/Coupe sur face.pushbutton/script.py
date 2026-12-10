@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.4.0"
+SCRIPT_VERSION = "1.5.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -10,7 +10,9 @@ TOOL_NAME      = "Coupe sur face"
 # du modele courant ou d'une maquette liee.
 #
 # Workflow :
-#   0. Bandeau de reglage des trois distances (Entree = valider)
+#   0. Barre de reglage posee sur la barre des options de Revit ; elle
+#      reste affichee pendant le clic et se ferme apres. Deplacable par sa
+#      poignee bleue "STR", position memorisee.
 #   1. Clic sur la face d'un objet (vue en plan, coupe, elevation ou 3D)
 #   2. La face est retrouvee dans la geometrie de l'element ; sa normale au
 #      point cliquee donne le sens de regard (on regarde la face de face)
@@ -18,9 +20,9 @@ TOOL_NAME      = "Coupe sur face"
 #        - plan de coupe   : 5 cm devant la face, cote exterieur
 #        - fond de vue     : 5 cm au-dela du point le plus profond de l'objet
 #        - cadrage         : contour de la face projete + 50 cm de chaque cote
-#        (les trois distances sont demandees dans un bandeau a chaque
-#         lancement, preremplies avec les dernieres valeurs, memorisees dans
-#         prefs.json a cote du script)
+#        (les trois distances sont reglables dans une "fausse barre des
+#         options" posee sur celle de Revit pendant le clic, preremplie avec
+#         les dernieres valeurs, memorisees dans prefs.json a cote du script)
 #        - echelle         : celle de la vue dans laquelle on a clique
 #        - orientation     : face verticale ou inclinee -> Z en haut ;
 #                            face horizontale (dessus / dessous de dalle)
@@ -65,7 +67,10 @@ try:
     clr.AddReference("WindowsBase")
     import System.Windows as SW
     from System.Windows import Thickness
-    from System.Windows.Controls import Grid, StackPanel
+    from System.Windows.Controls import StackPanel, Border, Orientation, \
+        TextBlock
+    from System.Windows.Input import Cursors, MouseButton
+    from System.Windows.Interop import WindowInteropHelper
 
     import str_ui
 
@@ -146,109 +151,190 @@ try:
     def fmt_cm(v):
         return (u"{:g}".format(v)).replace(u".", u",")
 
-    def demander_reglages():
-        """
-        Bandeau de lancement : trois distances en cm, preremplies avec les
-        dernieres valeurs. Entree = Cliquer la face, Echap = Annuler.
-        Retourne le dict {cle: cm} (enregistre dans prefs.json) ou None.
-        """
-        prefs = load_prefs()
-        resultat = [None]
+    # =======================================================================
+    # FAUSSE BARRE DES OPTIONS
+    # =======================================================================
+    # L'API Revit ne donne pas acces a la vraie barre des options : on pose
+    # par-dessus une fenetre WPF sans bordure, non modale, qui ne prend pas
+    # le focus (Revit garde la main pour le clic sur la face). Ancrage :
+    # bord gauche de la fenetre Revit, bas = haut de la zone de dessin
+    # (UIApplication.MainWindowExtents / DrawingAreaExtents, en pixels).
+    # Si l'utilisateur la deplace, le decalage est memorise.
 
-        win = SW.Window()
-        win.Title = TOOL_NAME
-        win.SizeToContent = SW.SizeToContent.WidthAndHeight
-        win.ResizeMode = SW.ResizeMode.NoResize
-        win.WindowStartupLocation = SW.WindowStartupLocation.CenterScreen
-        win.Background = str_ui.couleur("fond")
+    HAUTEUR_BARRE = 28          # DIP, proche de la barre des options native
 
-        root = Grid()
-        for h in ("auto", "auto", "auto"):
-            root.RowDefinitions.Add(str_ui.rd(h))
+    def echelle_dpi():
+        """Pixels par DIP de l'ecran principal (1.0 a 100 %, 1.25 a 125 %)."""
+        try:
+            clr.AddReference("System.Windows.Forms")
+            from System.Windows.Forms import Screen
+            px = float(Screen.PrimaryScreen.Bounds.Height)
+            dip = float(SW.SystemParameters.PrimaryScreenHeight)
+            if px > 0 and dip > 0:
+                return px / dip
+        except Exception:
+            pass
+        return 1.0
 
-        titre = str_ui.barre_titre(u"Coupe sur face  |  Réglages")
-        Grid.SetRow(titre, 0)
-        root.Children.Add(titre)
+    def ancre_barre():
+        """(x, y) en DIP : bord gauche Revit, haut de la zone de dessin."""
+        try:
+            k = echelle_dpi()
+            app_ui = __revit__
+            fen = app_ui.MainWindowExtents
+            zone = app_ui.DrawingAreaExtents
+            return fen.Left / k, zone.Top / k
+        except Exception:
+            return None
 
-        corps = StackPanel()
-        corps.Margin = Thickness(14, 10, 14, 6)
-        gb = str_ui.group_box()
-        sp = StackPanel()
-        zones = {}
-        for cle, libelle, infobulle, defaut in CHAMPS:
-            v = prefs.get(cle, defaut)
-            try:
-                v = float(v)
-                if not (0.0 <= v <= MAX_CM):
+    class BarreOptions(object):
+        def __init__(self, prefs):
+            self.prefs = prefs
+            self.zones = {}
+            self.ancre = ancre_barre()
+
+            win = SW.Window()
+            win.Title = TOOL_NAME
+            win.WindowStyle = getattr(SW.WindowStyle, "None")   # mot reserve en Py3
+            win.ResizeMode = SW.ResizeMode.NoResize
+            win.ShowInTaskbar = False
+            win.ShowActivated = False
+            win.SizeToContent = SW.SizeToContent.Width
+            win.Height = HAUTEUR_BARRE
+            win.Background = str_ui.hex_brush("#F0F0F0")
+            win.BorderBrush = str_ui.couleur("bordure")
+            win.BorderThickness = Thickness(0, 0, 1, 1)
+            self.win = win
+
+            sp = StackPanel()
+            sp.Orientation = Orientation.Horizontal
+
+            # Poignee : deplace la barre (glisser)
+            poignee = Border()
+            poignee.Background = str_ui.couleur("titre")
+            poignee.Padding = Thickness(8, 0, 8, 0)
+            poignee.Cursor = Cursors.SizeAll
+            poignee.ToolTip = u"Glisser pour déplacer la barre (position mémorisée)"
+            lbl = TextBlock()
+            lbl.Text = u"STR"
+            lbl.FontWeight = SW.FontWeights.Bold
+            lbl.FontSize = 11
+            lbl.Foreground = str_ui.hex_brush("#FFFFFF")
+            lbl.VerticalAlignment = SW.VerticalAlignment.Center
+            poignee.Child = lbl
+            poignee.MouseLeftButtonDown += self._glisser
+            sp.Children.Add(poignee)
+
+            sp.Children.Add(str_ui.texte(
+                u"Coupe sur face :", gras=True, brush=str_ui.couleur("titre"),
+                marge=Thickness(8, 0, 10, 0)))
+
+            libelles_courts = {
+                "offset_face_cm":   u"Depuis la face",
+                "au_dela_objet_cm": u"Au-delà de l'objet",
+                "marge_cadre_cm":   u"Au-delà du périmètre",
+            }
+            for cle, libelle, infobulle, defaut in CHAMPS:
+                v = prefs.get(cle, defaut)
+                try:
+                    v = float(v)
+                    if not (0.0 <= v <= MAX_CM):
+                        v = defaut
+                except Exception:
                     v = defaut
+                t = str_ui.texte(libelles_courts[cle] + u" :",
+                                 marge=Thickness(0, 0, 4, 0))
+                t.ToolTip = libelle + u"\n" + infobulle
+                sp.Children.Add(t)
+                z = str_ui.zone_texte(46, fmt_cm(v))
+                z.Height = 20
+                z.Padding = Thickness(2, 0, 2, 0)
+                z.VerticalAlignment = SW.VerticalAlignment.Center
+                z.ToolTip = libelle + u"\n" + infobulle
+                sp.Children.Add(z)
+                sp.Children.Add(str_ui.texte(u"cm", marge=Thickness(3, 0, 12, 0)))
+                self.zones[cle] = z
+
+            b = str_ui.small_btn(u"Défauts", self._defauts,
+                                 u"Remettre 5 / 5 / 50 cm")
+            b.Height = 20
+            b.VerticalAlignment = SW.VerticalAlignment.Center
+            sp.Children.Add(b)
+
+            sp.Children.Add(str_ui.texte(
+                u"Cliquez la face (Échap : annuler)",
+                brush=str_ui.couleur("texte_gris"),
+                marge=Thickness(6, 0, 14, 0)))
+            sp.Children.Add(str_ui.texte(
+                _FOOTER, taille=9, brush=str_ui.couleur("texte_footer"),
+                marge=Thickness(0, 0, 8, 0)))
+
+            win.Content = sp
+
+            try:
+                WindowInteropHelper(win).Owner = __revit__.MainWindowHandle
             except Exception:
-                v = defaut
-            z = str_ui.zone_texte(70, fmt_cm(v))
-            z.ToolTip = infobulle
-            ligne = str_ui.ligne_champ(libelle, z, 250)
-            ligne.Children.Add(str_ui.texte(u"  cm"))
-            ligne.ToolTip = infobulle
-            sp.Children.Add(ligne)
-            zones[cle] = z
-        gb.Child = sp
-        corps.Children.Add(gb)
-        corps.Children.Add(str_ui.texte(
-            u"Entrée : cliquer la face.  Défauts : 5 / 5 / 50 cm.",
-            taille=10, brush=str_ui.couleur("texte_gris")))
-        Grid.SetRow(corps, 1)
-        root.Children.Add(corps)
+                win.Topmost = True
 
-        def defauts(s, e):
+            self._placer()
+
+        def _placer(self):
+            win = self.win
+            win.WindowStartupLocation = SW.WindowStartupLocation.Manual
+            if self.ancre is None:
+                win.Left = 200
+                win.Top = 120
+                return
+            ax, ay = self.ancre
+            try:
+                dx = float(self.prefs.get("barre_dx", 4.0))
+                dy = float(self.prefs.get("barre_dy", -HAUTEUR_BARRE))
+            except Exception:
+                dx, dy = 4.0, -float(HAUTEUR_BARRE)
+            win.Left = ax + dx
+            win.Top = ay + dy
+
+        def _glisser(self, s, e):
+            try:
+                if e.ChangedButton == MouseButton.Left:
+                    self.win.DragMove()
+            except Exception:
+                pass
+
+        def _defauts(self, s, e):
             for cle, _l, _i, defaut in CHAMPS:
-                zones[cle].Text = fmt_cm(defaut)
+                self.zones[cle].Text = fmt_cm(defaut)
 
-        def valider(s, e):
+        def afficher(self):
+            self.win.Show()
+
+        def fermer(self):
+            try:
+                self.win.Close()
+            except Exception:
+                pass
+
+        def position(self):
+            """Decalage courant par rapport a l'ancre, pour prefs.json."""
+            if self.ancre is None:
+                return {}
+            return {"barre_dx": self.win.Left - self.ancre[0],
+                    "barre_dy": self.win.Top - self.ancre[1]}
+
+        def lire(self):
+            """
+            Retourne ({cle: cm}, None) ou (None, message d'erreur).
+            """
             valeurs = {}
             for cle, libelle, _i, _d in CHAMPS:
-                v = lire_cm(zones[cle].Text)
+                v = lire_cm(self.zones[cle].Text)
                 if v is None:
-                    SW.MessageBox.Show(
-                        u"{} : valeur invalide.\nEntrez un nombre entre 0 et "
-                        u"{:g} cm.".format(libelle, MAX_CM),
-                        TOOL_NAME, SW.MessageBoxButton.OK,
-                        SW.MessageBoxImage.Warning)
-                    zones[cle].Focus()
-                    zones[cle].SelectAll()
-                    return
+                    return None, (
+                        u"{} : valeur invalide ('{}').\nEntrez un nombre "
+                        u"entre 0 et {:g} cm.".format(
+                            libelle, self.zones[cle].Text, MAX_CM))
                 valeurs[cle] = v
-            data = load_prefs()
-            data.update(valeurs)
-            save_prefs(data)
-            resultat[0] = valeurs
-            win.Close()
-
-        footer, sp_btns, grid_f = str_ui.make_footer(SCRIPT_VERSION)
-        b_def = str_ui.footer_btn(u"Défauts", "secondaire", 80, defauts)
-        b_def.Foreground = str_ui.couleur("texte")
-        b_ok = str_ui.footer_btn(u"Cliquer la face", "appliquer", 120, valider)
-        b_ok.IsDefault = True
-        b_ok.Margin = Thickness(6, 0, 0, 0)
-        b_ko = str_ui.footer_btn(u"Annuler", "annuler", 80,
-                                 lambda s, e: win.Close())
-        b_ko.IsCancel = True
-        b_ko.Margin = Thickness(6, 0, 0, 0)
-        for b in (b_def, b_ok, b_ko):
-            sp_btns.Children.Add(b)
-        grid_f.Children.Add(sp_btns)
-        footer.MinWidth = 430
-        Grid.SetRow(footer, 2)
-        root.Children.Add(footer)
-
-        win.Content = root
-
-        def au_chargement(s, e):
-            z = zones[CHAMPS[0][0]]
-            z.Focus()
-            z.SelectAll()
-        win.Loaded += au_chargement
-
-        win.ShowDialog()
-        return resultat[0]
+            return valeurs, None
 
     # Valeurs par defaut ; remplacees dans main() par celles du bandeau
     OFFSET_FACE_FT  = 0.05 * M2FT
@@ -684,32 +770,43 @@ try:
                     u"elevation ou une vue 3D.")
             return
 
-        # ---------------------------------------------------------------- #
-        # 0. Bandeau de reglage                                             #
-        # ---------------------------------------------------------------- #
-        global OFFSET_FACE_FT, DEPTH_BEYOND_FT, MARGE_CADRE_FT, REGLAGES_CM
-        reglages = demander_reglages()
-        if reglages is None:
-            return
-        REGLAGES_CM     = reglages
-        OFFSET_FACE_FT  = reglages["offset_face_cm"] / 100.0 * M2FT
-        DEPTH_BEYOND_FT = reglages["au_dela_objet_cm"] / 100.0 * M2FT
-        MARGE_CADRE_FT  = reglages["marge_cadre_cm"] / 100.0 * M2FT
-
         try:
             echelle = active_view.Scale
         except Exception:
             echelle = None
 
         # ---------------------------------------------------------------- #
-        # 1. Clic sur la face                                               #
+        # 0-1. Barre de reglage + clic sur la face                          #
         # ---------------------------------------------------------------- #
+        global OFFSET_FACE_FT, DEPTH_BEYOND_FT, MARGE_CADRE_FT, REGLAGES_CM
+        prefs = load_prefs()
+        barre = BarreOptions(prefs)
+        barre.afficher()
+        ref = None
         try:
-            ref = uidoc.Selection.PickObject(
-                ObjectType.PointOnElement, FiltreObjets(),
-                u"Cliquez sur la face de l'objet a couper")
-        except OperationCanceledException:
+            try:
+                ref = uidoc.Selection.PickObject(
+                    ObjectType.PointOnElement, FiltreObjets(),
+                    u"Cliquez sur la face de l'objet a couper")
+            except OperationCanceledException:
+                ref = None
+            reglages, erreur = barre.lire()
+            prefs.update(barre.position())
+            if reglages is not None:
+                prefs.update(reglages)
+            save_prefs(prefs)
+        finally:
+            barre.fermer()
+
+        if ref is None:
             return
+        if reglages is None:
+            message(erreur + u"\n\nAucune coupe creee.")
+            return
+        REGLAGES_CM     = reglages
+        OFFSET_FACE_FT  = reglages["offset_face_cm"] / 100.0 * M2FT
+        DEPTH_BEYOND_FT = reglages["au_dela_objet_cm"] / 100.0 * M2FT
+        MARGE_CADRE_FT  = reglages["marge_cadre_cm"] / 100.0 * M2FT
 
         clic_global = ref.GlobalPoint
         if clic_global is None:
