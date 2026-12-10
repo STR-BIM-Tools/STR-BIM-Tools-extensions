@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.2.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -51,6 +51,7 @@ def _show_fatal(title, ex):
 
 try:
     import re
+    import math
 
     from Autodesk.Revit.DB import (
         FilteredElementCollector, Transaction, TransactionStatus,
@@ -330,27 +331,102 @@ try:
         k = dot(v, n)
         return XYZ(v.X - n.X * k, v.Y - n.Y * k, v.Z - n.Z * k)
 
-    def view_frame(normal):
+    def convex_hull(pts2d):
+        """Enveloppe convexe 2D (chaine monotone), sens trigonometrique."""
+        pts = sorted(set((round(x, 6), round(y, 6)) for x, y in pts2d))
+        if len(pts) < 3:
+            return pts
+
+        def cross(o, a, b):
+            return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+        bas, haut = [], []
+        for p in pts:
+            while len(bas) >= 2 and cross(bas[-2], bas[-1], p) <= 0:
+                bas.pop()
+            bas.append(p)
+        for p in reversed(pts):
+            while len(haut) >= 2 and cross(haut[-2], haut[-1], p) <= 0:
+                haut.pop()
+            haut.append(p)
+        return bas[:-1] + haut[:-1]
+
+    def face_axis(points, normal, u, v):
+        """
+        Direction du plus grand cote du rectangle d'aire minimale qui
+        enveloppe la face (repere de travail u, v dans le plan de la face).
+        C'est l'axe "naturel" de l'objet : platine, poutre, dalle en biais.
+        Retourne un vecteur unitaire du plan, ou None.
+        """
+        p2 = [(dot(p, u), dot(p, v)) for p in points]
+        hull = convex_hull(p2)
+        if len(hull) < 3:
+            return None
+        meilleur = None
+        for i in range(len(hull)):
+            a, b = hull[i], hull[(i + 1) % len(hull)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            lg = math.hypot(dx, dy)
+            if lg < 1e-9:
+                continue
+            ex, ey = dx / lg, dy / lg            # axe le long du cote
+            le = [x * ex + y * ey for x, y in hull]
+            lt = [-x * ey + y * ex for x, y in hull]
+            L, H = max(le) - min(le), max(lt) - min(lt)
+            aire = L * H
+            if meilleur is None or aire < meilleur[0] - 1e-9:
+                # axe = plus grand cote du rectangle
+                if L >= H:
+                    meilleur = (aire, ex, ey)
+                else:
+                    meilleur = (aire, -ey, ex)
+        if meilleur is None:
+            return None
+        _, ex, ey = meilleur
+        axe = u.Multiply(ex) + v.Multiply(ey)
+        return axe.Normalize()
+
+    def view_frame(normal, points):
         """
         Repere de la coupe pour une face de normale exterieure 'normal'.
         Retourne (droite, haut) unitaires ; l'observateur est du cote de
         la normale et regarde la face.
+        - face verticale ou inclinee : Z en haut ;
+        - face horizontale : "droite" suit le plus grand cote de la face
+          (coupe alignee sur l'objet), le sens est choisi pour rester au
+          plus pres du haut de la vue active.
         """
         if abs(normal.Z) < LIMITE_HORIZ:
-            haut = project_on_plane(XYZ.BasisZ, normal)
-        else:
-            haut = None
-            for cand in (active_view.UpDirection, XYZ.BasisY, XYZ.BasisX):
-                try:
-                    h = project_on_plane(cand, normal)
-                    if h.GetLength() > 1e-3:
-                        haut = h
-                        break
-                except Exception:
-                    pass
-        haut = haut.Normalize()
-        # Repere direct : droite x haut = normale (vers l'observateur)
-        droite = haut.CrossProduct(normal).Normalize()
+            haut = project_on_plane(XYZ.BasisZ, normal).Normalize()
+            return haut.CrossProduct(normal).Normalize(), haut
+
+        ref_haut = None
+        for cand in (active_view.UpDirection, XYZ.BasisY, XYZ.BasisX):
+            try:
+                h = project_on_plane(cand, normal)
+                if h.GetLength() > 1e-3:
+                    ref_haut = h.Normalize()
+                    break
+            except Exception:
+                pass
+        ref_droite = ref_haut.CrossProduct(normal).Normalize()
+
+        axe = None
+        try:
+            axe = face_axis(points, normal, ref_droite, ref_haut)
+        except Exception:
+            axe = None
+        if axe is None:
+            return ref_droite, ref_haut
+
+        # Parmi les 4 orientations alignees sur l'axe (droite = +-axe ou
+        # +-perpendiculaire), garder le grand cote horizontal a l'ecran et
+        # le haut le plus proche du haut de reference.
+        droite = axe
+        haut = normal.CrossProduct(droite).Normalize()
+        if dot(haut, ref_haut) < 0.0:
+            droite = droite.Negate()
+            haut = haut.Negate()
         return droite, haut
 
     # =======================================================================
@@ -530,16 +606,16 @@ try:
         # ---------------------------------------------------------------- #
         # 3. Repere et etendues                                             #
         # ---------------------------------------------------------------- #
-        droite, haut = view_frame(normale)
-
-        origine = XYZ(pt_face.X + normale.X * OFFSET_FACE_FT,
-                      pt_face.Y + normale.Y * OFFSET_FACE_FT,
-                      pt_face.Z + normale.Z * OFFSET_FACE_FT)
-
         pts_face = [tr.OfPoint(p) for p in pts_face_loc]
         if not pts_face:
             message(u"Impossible de lire le contour de la face.")
             return
+
+        droite, haut = view_frame(normale, pts_face)
+
+        origine = XYZ(pt_face.X + normale.X * OFFSET_FACE_FT,
+                      pt_face.Y + normale.Y * OFFSET_FACE_FT,
+                      pt_face.Z + normale.Z * OFFSET_FACE_FT)
         xs = [dot(p - origine, droite) for p in pts_face]
         ys = [dot(p - origine, haut) for p in pts_face]
         x0 = min(xs) - MARGE_CADRE_FT
