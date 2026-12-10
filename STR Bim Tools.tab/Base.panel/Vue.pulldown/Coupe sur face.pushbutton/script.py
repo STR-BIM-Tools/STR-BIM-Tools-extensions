@@ -1,0 +1,536 @@
+# -*- coding: utf-8 -*-
+# =============================================================================
+# CONFIG
+# =============================================================================
+SCRIPT_VERSION = "1.0.0"
+SCRIPT_AUTHOR  = "Tony VARIN"
+TOOL_NAME      = "Coupe sur face"
+# =============================================================================
+# Cree une vue de coupe Revit (ViewSection) face a la face cliquee d'un objet,
+# du modele courant ou d'une maquette liee.
+#
+# Workflow :
+#   1. Clic sur la face d'un objet (vue en plan, coupe, elevation ou 3D)
+#   2. La face est retrouvee dans la geometrie de l'element ; sa normale au
+#      point cliquee donne le sens de regard (on regarde la face de face)
+#   3. La coupe est creee :
+#        - plan de coupe   : 5 cm devant la face, cote exterieur
+#        - fond de vue     : 5 cm au-dela du point le plus profond de l'objet
+#        - cadrage         : contour de la face projete + 50 cm de chaque cote
+#        - echelle         : celle de la vue dans laquelle on a clique
+#        - orientation     : face verticale ou inclinee -> Z en haut ;
+#                            face horizontale (dessus / dessous de dalle)
+#                            -> le haut de la vue active reste en haut
+#   4. Nommage STR_Coupe_Face_XXX (XXX = 001, 002, ...) puis ouverture.
+#
+# Aucun gabarit n'est pose par l'outil, pour garder l'echelle demandee. Si le
+# type de coupe impose un gabarit aux nouvelles vues et que ce gabarit pilote
+# l'echelle, l'outil le signale.
+#
+# Constantes (modifiables juste sous les imports) :
+#   OFFSET_FACE_FT    5 cm  retrait du plan de coupe devant la face
+#   DEPTH_BEYOND_FT   5 cm  fond de vue au-dela de l'objet
+#   MARGE_CADRE_FT   50 cm  marge autour du contour de la face
+#   SECTION_TYPE_NAMES      types de coupe recherches, dans l'ordre
+# =============================================================================
+
+# Hors filet — strict minimum pour pouvoir afficher une erreur fatale
+import clr, traceback
+clr.AddReference("RevitAPI")
+clr.AddReference("RevitAPIUI")
+from Autodesk.Revit.UI import TaskDialog, TaskDialogCommonButtons
+
+
+def _show_fatal(title, ex):
+    td = TaskDialog(title)
+    td.MainContent     = u"Erreur : " + str(ex)
+    td.ExpandedContent = traceback.format_exc()
+    td.CommonButtons   = TaskDialogCommonButtons.Close
+    td.Show()
+
+
+try:
+    import re
+
+    from Autodesk.Revit.DB import (
+        FilteredElementCollector, Transaction, TransactionStatus,
+        XYZ, Transform, BoundingBoxXYZ, Options, ViewDetailLevel,
+        Solid, GeometryInstance, Face,
+        ViewFamilyType, ViewFamily, ViewSection, View, ViewType,
+        ElementTypeGroup, RevitLinkInstance, Element,
+        BuiltInParameter, ElementId
+    )
+    from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+    from Autodesk.Revit.Exceptions import OperationCanceledException
+
+    # -----------------------------------------------------------------------
+    # Contexte Revit
+    # -----------------------------------------------------------------------
+    uidoc       = __revit__.ActiveUIDocument
+    doc         = uidoc.Document
+    active_view = uidoc.ActiveView
+
+    _FOOTER = u"v{} | STR BIM Tools by Tony Varin".format(SCRIPT_VERSION)
+
+    # -----------------------------------------------------------------------
+    # Constantes geometriques (pieds — 1 m = 3.28084 ft)
+    # -----------------------------------------------------------------------
+    M2FT            = 3.28084
+    OFFSET_FACE_FT  = 0.05 * M2FT   # 5 cm devant la face
+    DEPTH_BEYOND_FT = 0.05 * M2FT   # 5 cm au-dela de l'objet
+    MARGE_CADRE_FT  = 0.50 * M2FT   # 50 cm autour du contour de la face
+
+    TOL_FACE_FT     = 0.01 * M2FT   # 1 cm : faces a egalite sous le clic
+    LIMITE_HORIZ    = 0.95          # |n.Z| au-dela : face consideree horizontale
+
+    SECTION_TYPE_NAMES = (u"STR_Coupe", u"ABI_Coupe")
+    VIEW_NAME_PREFIX   = u"STR_Coupe_Face_"
+
+    # =======================================================================
+    # HELPERS GENERIQUES
+    # =======================================================================
+
+    def ft_to_cm(v):
+        return v / M2FT * 100.0
+
+    def elem_name(e):
+        """Nom robuste (ViewFamilyType & co : .Name ambigu sous IronPython)."""
+        if e is None:
+            return u""
+        try:
+            return Element.Name.GetValue(e)
+        except Exception:
+            pass
+        try:
+            return e.Name
+        except Exception:
+            return u"?"
+
+    def dot(a, b):
+        return a.X * b.X + a.Y * b.Y + a.Z * b.Z
+
+    def message(texte, titre=None):
+        td = TaskDialog(titre or TOOL_NAME)
+        td.MainContent = texte
+        td.FooterText  = _FOOTER
+        td.Show()
+
+    # =======================================================================
+    # SELECTION
+    # =======================================================================
+
+    class FiltreObjets(ISelectionFilter):
+        """Tout element porteur de geometrie, liens compris."""
+        def AllowElement(self, elem):
+            try:
+                if isinstance(elem, View):
+                    return False
+                return elem.Category is not None
+            except Exception:
+                return False
+
+        def AllowReference(self, ref, point):
+            return True
+
+    # =======================================================================
+    # GEOMETRIE
+    # =======================================================================
+
+    def geometry_options():
+        opt = Options()
+        opt.ComputeReferences        = True
+        opt.IncludeNonVisibleObjects = False
+        opt.DetailLevel              = ViewDetailLevel.Fine
+        return opt
+
+    def iter_solids(geom):
+        """Solides non vides d'un GeometryElement, instances developpees."""
+        if geom is None:
+            return
+        for g in geom:
+            if isinstance(g, Solid):
+                try:
+                    if g.Volume > 1e-9 and g.Faces.Size > 0:
+                        yield g
+                except Exception:
+                    pass
+            elif isinstance(g, GeometryInstance):
+                try:
+                    sub = g.GetInstanceGeometry()
+                except Exception:
+                    sub = None
+                for s in iter_solids(sub):
+                    yield s
+
+    def solids_of(elem):
+        try:
+            return list(iter_solids(elem.get_Geometry(geometry_options())))
+        except Exception:
+            return []
+
+    def face_at_point(solids, pt, regard):
+        """
+        Face la plus proche de pt (coordonnees du document de l'element).
+        Sur une arete, plusieurs faces sont a distance nulle : on garde celle
+        qui est la plus tournee vers l'observateur (regard = ViewDirection de
+        la vue active, exprimee dans le meme repere).
+        Retourne (face, uv) ou (None, None).
+        """
+        candidats = []
+        for s in solids:
+            for f in s.Faces:
+                try:
+                    res = f.Project(pt)
+                except Exception:
+                    res = None
+                if res is None:
+                    continue
+                candidats.append((res.Distance, f, res.UVPoint))
+        if not candidats:
+            return None, None
+        d_min = min(c[0] for c in candidats)
+        egaux = [c for c in candidats if c[0] <= d_min + TOL_FACE_FT]
+        meilleur, score_max = None, None
+        for d, f, uv in egaux:
+            try:
+                score = dot(f.ComputeNormal(uv), regard)
+            except Exception:
+                score = -2.0
+            if score_max is None or score > score_max:
+                meilleur, score_max = (f, uv), score
+        return meilleur
+
+    def face_points(face):
+        """Sommets du maillage de la face (gere les faces courbes)."""
+        pts = []
+        try:
+            mesh = face.Triangulate()
+            for i in range(mesh.Vertices.Count):
+                pts.append(mesh.Vertices[i])
+        except Exception:
+            pass
+        if not pts:
+            try:
+                for loop in face.EdgeLoops:
+                    for edge in loop:
+                        pts.extend(list(edge.Tessellate()))
+            except Exception:
+                pass
+        return pts
+
+    def solid_points(solids):
+        """Points d'aretes discretisees de tous les solides de l'element."""
+        pts = []
+        for s in solids:
+            try:
+                for edge in s.Edges:
+                    pts.extend(list(edge.Tessellate()))
+            except Exception:
+                pass
+        return pts
+
+    def project_on_plane(v, n):
+        """Composante de v perpendiculaire a n (n unitaire)."""
+        k = dot(v, n)
+        return XYZ(v.X - n.X * k, v.Y - n.Y * k, v.Z - n.Z * k)
+
+    def view_frame(normal):
+        """
+        Repere de la coupe pour une face de normale exterieure 'normal'.
+        Retourne (droite, haut) unitaires ; l'observateur est du cote de
+        la normale et regarde la face.
+        """
+        if abs(normal.Z) < LIMITE_HORIZ:
+            haut = project_on_plane(XYZ.BasisZ, normal)
+        else:
+            haut = None
+            for cand in (active_view.UpDirection, XYZ.BasisY, XYZ.BasisX):
+                try:
+                    h = project_on_plane(cand, normal)
+                    if h.GetLength() > 1e-3:
+                        haut = h
+                        break
+                except Exception:
+                    pass
+        haut = haut.Normalize()
+        # Repere direct : droite x haut = normale (vers l'observateur)
+        droite = haut.CrossProduct(normal).Normalize()
+        return droite, haut
+
+    # =======================================================================
+    # VUES
+    # =======================================================================
+
+    def get_section_type(document):
+        par_nom = {}
+        premier = None
+        for vft in FilteredElementCollector(document).OfClass(ViewFamilyType):
+            try:
+                if vft.ViewFamily != ViewFamily.Section:
+                    continue
+            except Exception:
+                continue
+            if premier is None:
+                premier = vft
+            par_nom[elem_name(vft)] = vft
+        for nom in SECTION_TYPE_NAMES:
+            if nom in par_nom:
+                return par_nom[nom]
+        try:
+            tid = document.GetDefaultElementTypeId(
+                ElementTypeGroup.ViewTypeSection)
+            if tid != ElementId.InvalidElementId:
+                return document.GetElement(tid)
+        except Exception:
+            pass
+        return premier
+
+    def next_view_name(document):
+        motif = re.compile(u"^" + re.escape(VIEW_NAME_PREFIX) + u"(\\d+)$")
+        idx_max = 0
+        for v in FilteredElementCollector(document).OfClass(View):
+            try:
+                m = motif.match(v.Name)
+                if m:
+                    idx_max = max(idx_max, int(m.group(1)))
+            except Exception:
+                pass
+        return u"{}{:03d}".format(VIEW_NAME_PREFIX, idx_max + 1)
+
+    def build_box(origin, droite, haut, normal, x0, x1, y0, y1, profondeur,
+                  inverse):
+        """
+        BoundingBoxXYZ pour ViewSection.CreateSection.
+        Convention attendue (inverse=False) : repere direct, BasisZ vers
+        l'observateur, plan de coupe en Max.Z = 0, fond en Min.Z.
+        inverse=True : convention opposee, essayee seulement si Revit a
+        cree la vue dans l'autre sens (voir controle apres creation).
+        """
+        t = Transform.CreateTranslation(XYZ.Zero)
+        t.Origin = origin
+        if not inverse:
+            t.BasisX, t.BasisY, t.BasisZ = droite, haut, normal
+            z_min, z_max = -profondeur, 0.0
+        else:
+            t.BasisX = droite.Negate()
+            t.BasisY = haut
+            t.BasisZ = normal.Negate()
+            x0, x1 = -x1, -x0
+            z_min, z_max = 0.0, profondeur
+        box = BoundingBoxXYZ()
+        box.Transform = t
+        box.Min = XYZ(x0, y0, z_min)
+        box.Max = XYZ(x1, y1, z_max)
+        return box
+
+    # =======================================================================
+    # MAIN
+    # =======================================================================
+
+    def main():
+        if active_view.ViewType not in (
+                ViewType.FloorPlan, ViewType.CeilingPlan,
+                ViewType.EngineeringPlan, ViewType.AreaPlan,
+                ViewType.Section, ViewType.Elevation, ViewType.Detail,
+                ViewType.ThreeD):
+            message(u"Lancez l'outil depuis une vue en plan, une coupe, une "
+                    u"elevation ou une vue 3D.")
+            return
+
+        try:
+            echelle = active_view.Scale
+        except Exception:
+            echelle = None
+
+        # ---------------------------------------------------------------- #
+        # 1. Clic sur la face                                               #
+        # ---------------------------------------------------------------- #
+        try:
+            ref = uidoc.Selection.PickObject(
+                ObjectType.PointOnElement, FiltreObjets(),
+                u"Cliquez sur la face de l'objet a couper")
+        except OperationCanceledException:
+            return
+
+        clic_global = ref.GlobalPoint
+        if clic_global is None:
+            message(u"Le clic n'a pas renvoye de point sur l'objet.")
+            return
+
+        elem_hote = doc.GetElement(ref.ElementId)
+        if isinstance(elem_hote, RevitLinkInstance):
+            link_doc = elem_hote.GetLinkDocument()
+            if link_doc is None or \
+                    ref.LinkedElementId == ElementId.InvalidElementId:
+                message(u"Le clic n'a pas atteint un element du lien.\n"
+                        u"Verifiez que le lien est charge et cliquez "
+                        u"directement sur l'objet.")
+                return
+            elem = link_doc.GetElement(ref.LinkedElementId)
+            tr   = elem_hote.GetTotalTransform()
+            source = u"lien {}".format(elem_name(elem_hote))
+        else:
+            elem = elem_hote
+            tr   = Transform.CreateTranslation(XYZ.Zero)
+            source = u"modele courant"
+
+        if elem is None:
+            message(u"Element introuvable.")
+            return
+
+        inv = tr.Inverse
+        clic_local   = inv.OfPoint(clic_global)
+        regard_local = inv.OfVector(active_view.ViewDirection)
+
+        # ---------------------------------------------------------------- #
+        # 2. Face cliquee                                                   #
+        # ---------------------------------------------------------------- #
+        solids = solids_of(elem)
+        face, uv = None, None
+
+        # Modele courant : la reference peut deja designer la face
+        if not isinstance(elem_hote, RevitLinkInstance):
+            try:
+                g = elem.GetGeometryObjectFromReference(ref)
+                if isinstance(g, Face):
+                    res = g.Project(clic_local)
+                    if res is not None:
+                        face, uv = g, res.UVPoint
+            except Exception:
+                pass
+
+        if face is None:
+            if not solids:
+                message(u"Aucune geometrie solide trouvee sur cet element.")
+                return
+            face, uv = face_at_point(solids, clic_local, regard_local)
+        if face is None:
+            message(u"Impossible de retrouver la face cliquee.")
+            return
+
+        normale = tr.OfVector(face.ComputeNormal(uv)).Normalize()
+        pt_face = tr.OfPoint(face.Evaluate(uv))
+
+        # ---------------------------------------------------------------- #
+        # 3. Repere et etendues                                             #
+        # ---------------------------------------------------------------- #
+        droite, haut = view_frame(normale)
+
+        origine = XYZ(pt_face.X + normale.X * OFFSET_FACE_FT,
+                      pt_face.Y + normale.Y * OFFSET_FACE_FT,
+                      pt_face.Z + normale.Z * OFFSET_FACE_FT)
+
+        pts_face = [tr.OfPoint(p) for p in face_points(face)]
+        if not pts_face:
+            message(u"Impossible de lire le contour de la face.")
+            return
+        xs = [dot(p - origine, droite) for p in pts_face]
+        ys = [dot(p - origine, haut) for p in pts_face]
+        x0 = min(xs) - MARGE_CADRE_FT
+        x1 = max(xs) + MARGE_CADRE_FT
+        y0 = min(ys) - MARGE_CADRE_FT
+        y1 = max(ys) + MARGE_CADRE_FT
+
+        # Profondeur de l'objet derriere la face (sens du regard = -normale)
+        pts_obj = [tr.OfPoint(p) for p in solid_points(solids)] or pts_face
+        prof_objet = max([0.0] + [dot(pt_face - p, normale) for p in pts_obj])
+        profondeur = OFFSET_FACE_FT + prof_objet + DEPTH_BEYOND_FT
+
+        section_type = get_section_type(doc)
+        if section_type is None:
+            message(u"Aucun type de vue Coupe dans le projet.")
+            return
+
+        nom_vue = next_view_name(doc)
+
+        # ---------------------------------------------------------------- #
+        # 4. Creation                                                       #
+        # ---------------------------------------------------------------- #
+        alertes = []
+        t = Transaction(doc, u"STR - Coupe sur face")
+        t.Start()
+        try:
+            vue = None
+            for inverse in (False, True):
+                box = build_box(origine, droite, haut, normale,
+                                x0, x1, y0, y1, profondeur, inverse)
+                vue = ViewSection.CreateSection(doc, section_type.Id, box)
+                doc.Regenerate()
+                # View.ViewDirection pointe vers l'observateur : il doit
+                # etre du cote de la normale exterieure de la face.
+                if dot(vue.ViewDirection, normale) > 0.9:
+                    break
+                doc.Delete(vue.Id)
+                vue = None
+            if vue is None:
+                raise Exception(u"Revit n'a pas oriente la coupe face a la "
+                                u"face cliquee.")
+
+            # Fond de vue : impose explicitement (5 cm + objet + 5 cm)
+            for bip, valeur in (
+                    (BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING, 2),
+                    (BuiltInParameter.VIEWER_BOUND_OFFSET_FAR, profondeur)):
+                try:
+                    p = vue.get_Parameter(bip)
+                    if p is not None and not p.IsReadOnly:
+                        p.Set(valeur)
+                except Exception:
+                    alertes.append(u"profondeur de vue non imposee")
+
+            try:
+                vue.CropBoxActive  = True
+                vue.CropBoxVisible = True
+            except Exception:
+                pass
+
+            vue.Name = nom_vue
+
+            if echelle:
+                try:
+                    vue.Scale = echelle
+                except Exception:
+                    pass
+                if vue.Scale != echelle:
+                    gab = doc.GetElement(vue.ViewTemplateId)
+                    alertes.append(
+                        u"echelle 1:{} imposee par le gabarit '{}' au lieu "
+                        u"de 1:{}".format(vue.Scale, elem_name(gab), echelle))
+
+            # Controle du plan de coupe : l'origine du cadre doit etre
+            # a 5 cm devant la face.
+            try:
+                cb = vue.CropBox
+                plan = cb.Transform.OfPoint(XYZ(0, 0, cb.Max.Z))
+                ecart = dot(plan - pt_face, normale)
+                if abs(ecart - OFFSET_FACE_FT) > 0.01 * M2FT:
+                    alertes.append(
+                        u"plan de coupe a {:.1f} cm de la face au lieu de "
+                        u"5 cm".format(ft_to_cm(ecart)))
+            except Exception:
+                pass
+
+            t.Commit()
+        except Exception as ex_creation:
+            try:
+                if t.GetStatus() == TransactionStatus.Started:
+                    t.RollBack()
+            except Exception:
+                pass
+            _show_fatal(u"{} — Creation impossible".format(TOOL_NAME),
+                        ex_creation)
+            return
+
+        uidoc.ActiveView = vue
+
+        if alertes:
+            message(
+                u"Coupe {} creee ({}, {}), avec des reserves :\n\n- {}"
+                u"\n\nProfondeur objet : {:.1f} cm".format(
+                    nom_vue, elem_name(section_type), source,
+                    u"\n- ".join(alertes), ft_to_cm(prof_objet)))
+
+    main()
+
+except Exception as _ex:
+    _show_fatal(u"{} v{} — Erreur de chargement".format(
+        TOOL_NAME, SCRIPT_VERSION), _ex)

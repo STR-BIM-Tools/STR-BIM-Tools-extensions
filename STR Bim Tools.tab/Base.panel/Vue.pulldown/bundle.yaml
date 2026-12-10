@@ -5,6 +5,7 @@ tooltip: "Création et gestion des vues."
 layout:
   - Copier élévations
   - Coupe sur mur
+  - Coupe sur face
   - Elevation sur mur
   - Elevation mur courbe
   - Nettoyer repères
