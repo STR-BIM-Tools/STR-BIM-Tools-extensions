@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.6.0"
+SCRIPT_VERSION = "1.6.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -29,7 +29,7 @@ TOOL_NAME      = "Coupe sur face"
 #                            -> coupe alignee sur le grand cote de la face
 #   4. Nommage STR_Coupe_Face_XXX (XXX = 001, 002, ...) puis ouverture.
 #
-# Gabarit de vue : choisi dans la barre parmi les gabarits de coupe du projet
+# Gabarit de vue : choisi dans la barre parmi tous les gabarits du projet
 # (dernier choix memorise par son nom). "(aucun)" retire aussi le gabarit
 # que le type de coupe poserait d'office. Si le gabarit pilote l'echelle,
 # c'est lui qui gagne et l'outil le signale.
@@ -190,12 +190,16 @@ try:
 
     SANS_GABARIT = u"(aucun)"
 
-    def gabarits_coupe(document):
-        """[(nom, ElementId)] des gabarits de vue de type Coupe, tries."""
+    def gabarits_vue(document):
+        """
+        [(nom, ElementId)] de tous les gabarits de vue du projet, tries.
+        Un gabarit d'un autre type de vue (plan, 3D...) peut etre refuse par
+        Revit pour une coupe : c'est controle a l'application.
+        """
         out = []
         for v in FilteredElementCollector(document).OfClass(View):
             try:
-                if v.IsTemplate and v.ViewType == ViewType.Section:
+                if v.IsTemplate:
                     out.append((v.Name, v.Id))
             except Exception:
                 pass
@@ -271,7 +275,7 @@ try:
                 self.zones[cle] = z
 
             # Gabarit de vue
-            items = [(SANS_GABARIT, None)] + gabarits_coupe(doc)
+            items = [(SANS_GABARIT, None)] + gabarits_vue(doc)
             sp.Children.Add(str_ui.texte(u"Gabarit :",
                                          marge=Thickness(0, 0, 4, 0)))
             self.cb_gabarit = str_ui.combo(
