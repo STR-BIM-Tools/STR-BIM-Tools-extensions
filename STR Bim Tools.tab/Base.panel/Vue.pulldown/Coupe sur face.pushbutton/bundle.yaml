@@ -1,5 +1,5 @@
 title: Coupe sur face
-tooltip: "Clic sur la face d'un objet (modèle courant ou lien) : crée une coupe Revit à 5 cm devant la face, profonde jusqu'à 5 cm au-delà de l'objet, cadrée à 50 cm autour de la face, à l'échelle de la vue active."
+tooltip: "Clic sur la face d'un objet (modèle courant ou lien) : crée une coupe Revit devant la face, profonde jusqu'au-delà de l'objet, cadrée autour de la face, à l'échelle de la vue active. Par défaut 5 cm / 5 cm / 50 cm. Shift+clic : réglage des trois distances."
 author: Tony VARIN
-version: 1.2.0
+version: 1.3.0
 min_revit_ver: 2024

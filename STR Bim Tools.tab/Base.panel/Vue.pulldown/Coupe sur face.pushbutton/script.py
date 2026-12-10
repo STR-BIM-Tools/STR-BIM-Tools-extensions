@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.3.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -17,20 +17,22 @@ TOOL_NAME      = "Coupe sur face"
 #        - plan de coupe   : 5 cm devant la face, cote exterieur
 #        - fond de vue     : 5 cm au-dela du point le plus profond de l'objet
 #        - cadrage         : contour de la face projete + 50 cm de chaque cote
+#        (les trois distances se reglent par Shift+clic sur le bouton :
+#         config.py, enregistrees dans prefs.json a cote du script)
 #        - echelle         : celle de la vue dans laquelle on a clique
 #        - orientation     : face verticale ou inclinee -> Z en haut ;
 #                            face horizontale (dessus / dessous de dalle)
-#                            -> le haut de la vue active reste en haut
+#                            -> coupe alignee sur le grand cote de la face
 #   4. Nommage STR_Coupe_Face_XXX (XXX = 001, 002, ...) puis ouverture.
 #
 # Aucun gabarit n'est pose par l'outil, pour garder l'echelle demandee. Si le
 # type de coupe impose un gabarit aux nouvelles vues et que ce gabarit pilote
 # l'echelle, l'outil le signale.
 #
-# Constantes (modifiables juste sous les imports) :
-#   OFFSET_FACE_FT    5 cm  retrait du plan de coupe devant la face
-#   DEPTH_BEYOND_FT   5 cm  fond de vue au-dela de l'objet
-#   MARGE_CADRE_FT   50 cm  marge autour du contour de la face
+# Valeurs par defaut (si prefs.json absent ou illisible) :
+#   offset_face_cm     5 cm  retrait du plan de coupe devant la face
+#   au_dela_objet_cm   5 cm  fond de vue au-dela de l'objet
+#   marge_cadre_cm    50 cm  marge autour du contour de la face
 #   SECTION_TYPE_NAMES      types de coupe recherches, dans l'ordre
 # =============================================================================
 
@@ -52,6 +54,9 @@ def _show_fatal(title, ex):
 try:
     import re
     import math
+    import os
+    import io
+    import json
 
     from Autodesk.Revit.DB import (
         FilteredElementCollector, Transaction, TransactionStatus,
@@ -77,9 +82,39 @@ try:
     # Constantes geometriques (pieds — 1 m = 3.28084 ft)
     # -----------------------------------------------------------------------
     M2FT            = 3.28084
-    OFFSET_FACE_FT  = 0.05 * M2FT   # 5 cm devant la face
-    DEPTH_BEYOND_FT = 0.05 * M2FT   # 5 cm au-dela de l'objet
-    MARGE_CADRE_FT  = 0.50 * M2FT   # 50 cm autour du contour de la face
+
+    # Distances reglables (Shift+clic -> config.py), en cm dans prefs.json.
+    # Memes cles, memes defauts et memes bornes que config.py.
+    _PREFS_FILE = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "prefs.json")
+    DEFAUTS_CM = {
+        "offset_face_cm":   5.0,
+        "au_dela_objet_cm": 5.0,
+        "marge_cadre_cm":   50.0,
+    }
+    MAX_CM = 1000.0
+
+    def lire_reglages_cm():
+        try:
+            with io.open(_PREFS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        out = {}
+        for cle, defaut in DEFAUTS_CM.items():
+            try:
+                v = float(data.get(cle, defaut))
+                if not (0.0 <= v <= MAX_CM):
+                    v = defaut
+            except Exception:
+                v = defaut
+            out[cle] = v
+        return out
+
+    REGLAGES_CM     = lire_reglages_cm()
+    OFFSET_FACE_FT  = REGLAGES_CM["offset_face_cm"] / 100.0 * M2FT
+    DEPTH_BEYOND_FT = REGLAGES_CM["au_dela_objet_cm"] / 100.0 * M2FT
+    MARGE_CADRE_FT  = REGLAGES_CM["marge_cadre_cm"] / 100.0 * M2FT
 
     TOL_FACE_FT     = 0.01 * M2FT   # 1 cm : faces a egalite sous le clic
     LIMITE_HORIZ    = 0.95          # |n.Z| au-dela : face consideree horizontale
@@ -627,6 +662,9 @@ try:
         pts_obj = [tr.OfPoint(p) for p in pts_obj_loc] or pts_face
         prof_objet = max([0.0] + [dot(pt_face - p, normale) for p in pts_obj])
         profondeur = OFFSET_FACE_FT + prof_objet + DEPTH_BEYOND_FT
+        # Revit refuse une coupe sans profondeur (reglages a 0 sur une face
+        # sans epaisseur derriere elle)
+        profondeur = max(profondeur, 0.01 * M2FT)
 
         section_type = get_section_type(doc)
         if section_type is None:
@@ -697,7 +735,8 @@ try:
                 if abs(ecart - OFFSET_FACE_FT) > 0.01 * M2FT:
                     alertes.append(
                         u"plan de coupe a {:.1f} cm de la face au lieu de "
-                        u"5 cm".format(ft_to_cm(ecart)))
+                        u"{:.1f} cm".format(ft_to_cm(ecart),
+                                          REGLAGES_CM["offset_face_cm"]))
             except Exception:
                 pass
 
