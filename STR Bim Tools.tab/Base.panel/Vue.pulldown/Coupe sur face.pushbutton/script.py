@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.5.0"
+SCRIPT_VERSION = "1.6.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -29,9 +29,10 @@ TOOL_NAME      = "Coupe sur face"
 #                            -> coupe alignee sur le grand cote de la face
 #   4. Nommage STR_Coupe_Face_XXX (XXX = 001, 002, ...) puis ouverture.
 #
-# Aucun gabarit n'est pose par l'outil, pour garder l'echelle demandee. Si le
-# type de coupe impose un gabarit aux nouvelles vues et que ce gabarit pilote
-# l'echelle, l'outil le signale.
+# Gabarit de vue : choisi dans la barre parmi les gabarits de coupe du projet
+# (dernier choix memorise par son nom). "(aucun)" retire aussi le gabarit
+# que le type de coupe poserait d'office. Si le gabarit pilote l'echelle,
+# c'est lui qui gagne et l'outil le signale.
 #
 # Valeurs par defaut (si prefs.json absent ou illisible) :
 #   offset_face_cm     5 cm  retrait du plan de coupe devant la face
@@ -187,6 +188,20 @@ try:
         except Exception:
             return None
 
+    SANS_GABARIT = u"(aucun)"
+
+    def gabarits_coupe(document):
+        """[(nom, ElementId)] des gabarits de vue de type Coupe, tries."""
+        out = []
+        for v in FilteredElementCollector(document).OfClass(View):
+            try:
+                if v.IsTemplate and v.ViewType == ViewType.Section:
+                    out.append((v.Name, v.Id))
+            except Exception:
+                pass
+        out.sort(key=lambda x: x[0].lower())
+        return out
+
     class BarreOptions(object):
         def __init__(self, prefs):
             self.prefs = prefs
@@ -254,6 +269,25 @@ try:
                 sp.Children.Add(z)
                 sp.Children.Add(str_ui.texte(u"cm", marge=Thickness(3, 0, 12, 0)))
                 self.zones[cle] = z
+
+            # Gabarit de vue
+            items = [(SANS_GABARIT, None)] + gabarits_coupe(doc)
+            sp.Children.Add(str_ui.texte(u"Gabarit :",
+                                         marge=Thickness(0, 0, 4, 0)))
+            self.cb_gabarit = str_ui.combo(
+                items, 0, 200,
+                u"Gabarit de vue appliqué à la coupe.\n"
+                u"(aucun) : pas de gabarit, l'échelle de la vue active est "
+                u"conservée.")
+            self.cb_gabarit.Height = 20
+            self.cb_gabarit.VerticalAlignment = SW.VerticalAlignment.Center
+            dernier = prefs.get("gabarit", SANS_GABARIT)
+            for i in range(self.cb_gabarit.Items.Count):
+                if self.cb_gabarit.Items[i].Content == dernier:
+                    self.cb_gabarit.SelectedIndex = i
+                    break
+            self.cb_gabarit.Margin = Thickness(0, 0, 12, 0)
+            sp.Children.Add(self.cb_gabarit)
 
             b = str_ui.small_btn(u"Défauts", self._defauts,
                                  u"Remettre 5 / 5 / 50 cm")
@@ -335,6 +369,13 @@ try:
                             libelle, self.zones[cle].Text, MAX_CM))
                 valeurs[cle] = v
             return valeurs, None
+
+        def gabarit(self):
+            """(nom, ElementId ou None) du gabarit choisi."""
+            it = self.cb_gabarit.SelectedItem
+            if it is None:
+                return SANS_GABARIT, None
+            return it.Content, it.Tag
 
     # Valeurs par defaut ; remplacees dans main() par celles du bandeau
     OFFSET_FACE_FT  = 0.05 * M2FT
@@ -791,7 +832,9 @@ try:
             except OperationCanceledException:
                 ref = None
             reglages, erreur = barre.lire()
+            gabarit_nom, gabarit_id = barre.gabarit()
             prefs.update(barre.position())
+            prefs["gabarit"] = gabarit_nom
             if reglages is not None:
                 prefs.update(reglages)
             save_prefs(prefs)
@@ -963,6 +1006,24 @@ try:
                 pass
 
             vue.Name = nom_vue
+
+            # Gabarit : pose avant l'echelle ; s'il pilote l'echelle, il
+            # gagne et l'ecart est signale juste en dessous.
+            if gabarit_id is None:
+                try:
+                    vue.ViewTemplateId = ElementId.InvalidElementId
+                except Exception:
+                    pass
+            else:
+                try:
+                    if vue.IsValidViewTemplate(gabarit_id):
+                        vue.ViewTemplateId = gabarit_id
+                    else:
+                        alertes.append(u"gabarit '{}' refuse par Revit pour "
+                                       u"cette vue".format(gabarit_nom))
+                except Exception:
+                    alertes.append(u"gabarit '{}' non applique".format(
+                        gabarit_nom))
 
             if echelle:
                 try:
