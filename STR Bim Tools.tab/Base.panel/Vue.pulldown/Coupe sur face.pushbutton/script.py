@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -55,7 +55,7 @@ try:
     from Autodesk.Revit.DB import (
         FilteredElementCollector, Transaction, TransactionStatus,
         XYZ, Transform, BoundingBoxXYZ, Options, ViewDetailLevel,
-        Solid, GeometryInstance, Face,
+        Solid, GeometryInstance, Face, Mesh, View3D,
         ViewFamilyType, ViewFamily, ViewSection, View, ViewType,
         ElementTypeGroup, RevitLinkInstance, Element,
         BuiltInParameter, ElementId
@@ -136,37 +136,84 @@ try:
     # GEOMETRIE
     # =======================================================================
 
-    def geometry_options():
+    # Les objets acier des assemblages (platines, boulons...) ne livrent pas
+    # tous leur geometrie avec la lecture par defaut : on essaie plusieurs
+    # modes, comme "Quantification Platines".
+    STRATEGIES = (
+        (0, u"modele, objets visibles"),
+        (1, u"vue active"),
+        (2, u"vue 3D du projet"),
+        (3, u"modele, objets non visibles inclus"),
+    )
+
+    def find_view3d():
+        try:
+            for v in FilteredElementCollector(doc).OfClass(View3D):
+                if not v.IsTemplate:
+                    return v
+        except Exception:
+            pass
+        return None
+
+    def geometry_options(strategie, dans_lien):
         opt = Options()
-        opt.ComputeReferences        = True
-        opt.IncludeNonVisibleObjects = False
-        opt.DetailLevel              = ViewDetailLevel.Fine
+        opt.ComputeReferences = True
+        if strategie in (1, 2):
+            # Une vue de l'hote ne sert pas a lire un element d'un lien
+            if dans_lien:
+                return None
+            vue = active_view if strategie == 1 else find_view3d()
+            if vue is None:
+                return None
+            try:
+                opt.View = vue
+            except Exception:
+                return None
+            return opt
+        opt.IncludeNonVisibleObjects = (strategie == 3)
+        opt.DetailLevel = ViewDetailLevel.Fine
         return opt
 
-    def iter_solids(geom):
-        """Solides non vides d'un GeometryElement, instances developpees."""
-        if geom is None:
+    def collect_geometry(geom, solids, meshes, depth=0):
+        """Solides (meme ouverts) et maillages, instances developpees."""
+        if geom is None or depth > 5:
             return
         for g in geom:
-            if isinstance(g, Solid):
-                try:
-                    if g.Volume > 1e-9 and g.Faces.Size > 0:
-                        yield g
-                except Exception:
-                    pass
-            elif isinstance(g, GeometryInstance):
-                try:
-                    sub = g.GetInstanceGeometry()
-                except Exception:
-                    sub = None
-                for s in iter_solids(sub):
-                    yield s
+            try:
+                if isinstance(g, Solid):
+                    if g.Faces.Size > 0:
+                        solids.append(g)
+                elif isinstance(g, Mesh):
+                    if g.NumTriangles > 0:
+                        meshes.append(g)
+                elif isinstance(g, GeometryInstance):
+                    collect_geometry(g.GetInstanceGeometry(), solids, meshes,
+                                     depth + 1)
+            except Exception:
+                pass
 
-    def solids_of(elem):
-        try:
-            return list(iter_solids(elem.get_Geometry(geometry_options())))
-        except Exception:
-            return []
+    def geometry_of(elem, dans_lien):
+        """
+        Retourne (solides, maillages, libelle_strategie, essais).
+        essais : compte rendu de chaque mode, pour le message d'echec.
+        """
+        essais = []
+        for strat, libelle in STRATEGIES:
+            opt = geometry_options(strat, dans_lien)
+            if opt is None:
+                essais.append(u"{} : indisponible".format(libelle))
+                continue
+            solids, meshes = [], []
+            try:
+                collect_geometry(elem.get_Geometry(opt), solids, meshes)
+            except Exception as ex:
+                essais.append(u"{} : erreur {}".format(libelle, ex))
+                continue
+            essais.append(u"{} : {} solide(s), {} maillage(s)".format(
+                libelle, len(solids), len(meshes)))
+            if solids or meshes:
+                return solids, meshes, libelle, essais
+        return [], [], None, essais
 
     def face_at_point(solids, pt, regard):
         """
@@ -199,6 +246,55 @@ try:
             if score_max is None or score > score_max:
                 meilleur, score_max = (f, uv), score
         return meilleur
+
+    def mesh_face_at_point(meshes, pt, regard):
+        """
+        Repli pour une geometrie en maillage : triangle sous le clic, puis
+        tous les triangles coplanaires du meme maillage (= la "face").
+        La normale est orientee vers l'observateur (on a clique une face vue).
+        Retourne (normale, point, sommets_face, sommets_maillage) ou None.
+        """
+        meilleur = None
+        for m in meshes:
+            for i in range(m.NumTriangles):
+                tri = m.get_Triangle(i)
+                a, b, c = tri.get_Vertex(0), tri.get_Vertex(1), tri.get_Vertex(2)
+                n = (b - a).CrossProduct(c - a)
+                if n.GetLength() < 1e-12:
+                    continue
+                n = n.Normalize()
+                d = abs(dot(pt - a, n))
+                # Point dans le triangle (test des trois cotes, tolerant)
+                proj = pt - n.Multiply(dot(pt - a, n))
+                dedans = True
+                for p0, p1 in ((a, b), (b, c), (c, a)):
+                    if dot((p1 - p0).CrossProduct(proj - p0), n) < -1e-4:
+                        dedans = False
+                        break
+                if not dedans:
+                    d += 1.0          # penalite : hors du triangle
+                if meilleur is None or d < meilleur[0]:
+                    meilleur = (d, m, n, a)
+        if meilleur is None or meilleur[0] > TOL_FACE_FT:
+            return None
+        _, m, n, a = meilleur
+        if dot(n, regard) < 0.0:
+            n = n.Negate()
+        sommets_face = []
+        for i in range(m.NumTriangles):
+            tri = m.get_Triangle(i)
+            pts = [tri.get_Vertex(k) for k in range(3)]
+            nt = (pts[1] - pts[0]).CrossProduct(pts[2] - pts[0])
+            if nt.GetLength() < 1e-12:
+                continue
+            nt = nt.Normalize()
+            if abs(dot(nt, n)) < 0.9998:                 # ~1 degre
+                continue
+            if any(abs(dot(p - a, n)) > 0.001 * M2FT for p in pts):
+                continue
+            sommets_face.extend(pts)
+        tous = [m.Vertices[k] for k in range(m.Vertices.Count)]
+        return n, pt - n.Multiply(dot(pt - a, n)), sommets_face, tous
 
     def face_points(face):
         """Sommets du maillage de la face (gere les faces courbes)."""
@@ -385,11 +481,14 @@ try:
         # ---------------------------------------------------------------- #
         # 2. Face cliquee                                                   #
         # ---------------------------------------------------------------- #
-        solids = solids_of(elem)
+        dans_lien = isinstance(elem_hote, RevitLinkInstance)
+        solids, meshes, strategie, essais = geometry_of(elem, dans_lien)
         face, uv = None, None
+        normale = pt_face = None
+        pts_face_loc = pts_obj_loc = None
 
         # Modele courant : la reference peut deja designer la face
-        if not isinstance(elem_hote, RevitLinkInstance):
+        if not dans_lien:
             try:
                 g = elem.GetGeometryObjectFromReference(ref)
                 if isinstance(g, Face):
@@ -399,17 +498,34 @@ try:
             except Exception:
                 pass
 
-        if face is None:
-            if not solids:
-                message(u"Aucune geometrie solide trouvee sur cet element.")
-                return
+        if face is None and solids:
             face, uv = face_at_point(solids, clic_local, regard_local)
-        if face is None:
-            message(u"Impossible de retrouver la face cliquee.")
-            return
 
-        normale = tr.OfVector(face.ComputeNormal(uv)).Normalize()
-        pt_face = tr.OfPoint(face.Evaluate(uv))
+        if face is not None:
+            normale = tr.OfVector(face.ComputeNormal(uv)).Normalize()
+            pt_face = tr.OfPoint(face.Evaluate(uv))
+            pts_face_loc = face_points(face)
+            pts_obj_loc  = solid_points(solids)
+        elif meshes:
+            r = mesh_face_at_point(meshes, clic_local, regard_local)
+            if r is not None:
+                n_loc, p_loc, pts_face_loc, pts_obj_loc = r
+                normale = tr.OfVector(n_loc).Normalize()
+                pt_face = tr.OfPoint(p_loc)
+                pts_obj_loc = pts_obj_loc + solid_points(solids)
+
+        if normale is None:
+            try:
+                cat = elem.Category.Name
+            except Exception:
+                cat = u"?"
+            message(
+                u"Impossible de retrouver la face cliquee.\n\n"
+                u"Element : {} ({}, id {})\nSource : {}\n\n"
+                u"Lectures de geometrie essayees :\n- {}".format(
+                    cat, type(elem).__name__, elem.Id.IntegerValue, source,
+                    u"\n- ".join(essais)))
+            return
 
         # ---------------------------------------------------------------- #
         # 3. Repere et etendues                                             #
@@ -420,7 +536,7 @@ try:
                       pt_face.Y + normale.Y * OFFSET_FACE_FT,
                       pt_face.Z + normale.Z * OFFSET_FACE_FT)
 
-        pts_face = [tr.OfPoint(p) for p in face_points(face)]
+        pts_face = [tr.OfPoint(p) for p in pts_face_loc]
         if not pts_face:
             message(u"Impossible de lire le contour de la face.")
             return
@@ -432,7 +548,7 @@ try:
         y1 = max(ys) + MARGE_CADRE_FT
 
         # Profondeur de l'objet derriere la face (sens du regard = -normale)
-        pts_obj = [tr.OfPoint(p) for p in solid_points(solids)] or pts_face
+        pts_obj = [tr.OfPoint(p) for p in pts_obj_loc] or pts_face
         prof_objet = max([0.0] + [dot(pt_face - p, normale) for p in pts_obj])
         profondeur = OFFSET_FACE_FT + prof_objet + DEPTH_BEYOND_FT
 
