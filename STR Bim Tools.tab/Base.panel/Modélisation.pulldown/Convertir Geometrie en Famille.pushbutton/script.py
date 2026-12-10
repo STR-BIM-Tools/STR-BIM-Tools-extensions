@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.1"
+SCRIPT_VERSION = "1.0.2"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Geom vers Famille"
 # =============================================================================
@@ -323,7 +323,7 @@ def export_solids_to_sat(solids, sat_path):
             all_visible = FilteredElementCollector(doc, view3d.Id)                .WhereElementIsNotElementType().ToElementIds()
             to_hide = System.Collections.Generic.List[ElementId]()
             for eid in all_visible:
-                if eid.IntegerValue != ds_id.IntegerValue:
+                if int(eid.Value) != int(ds_id.Value):
                     try:
                         el = doc.GetElement(eid)
                         if el and el.CanBeHidden(view3d):

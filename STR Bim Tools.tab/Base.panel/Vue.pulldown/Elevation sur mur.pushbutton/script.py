@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.2.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Elevation sur mur"
 # =============================================================================
@@ -225,7 +225,7 @@ try:
             nom = elem_name(et) if et is not None else elem_name(elem)
         except Exception:
             pass
-        return u"{}  [{}]".format(nom or u"?", elem.Id.IntegerValue)
+        return u"{}  [{}]".format(nom or u"?", int(elem.Id.Value))
 
     # =======================================================================
     # GEOMETRIE DU MUR
@@ -280,7 +280,7 @@ try:
         try:
             p_base = wall.get_Parameter(BuiltInParameter.WALL_BASE_CONSTRAINT)
             p_boff = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
-            if p_base is not None and p_base.AsElementId().IntegerValue != -1:
+            if p_base is not None and int(p_base.AsElementId().Value) != -1:
                 lvl = doc.GetElement(p_base.AsElementId())
                 if lvl is not None:
                     z_bas = lvl.Elevation + (p_boff.AsDouble() if p_boff else 0.0)
@@ -290,7 +290,7 @@ try:
         try:
             p_top = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
             p_toff = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
-            if p_top is not None and p_top.AsElementId().IntegerValue != -1:
+            if p_top is not None and int(p_top.AsElementId().Value) != -1:
                 lvl = doc.GetElement(p_top.AsElementId())
                 if lvl is not None:
                     z_haut = lvl.Elevation + (p_toff.AsDouble() if p_toff else 0.0)
@@ -368,11 +368,11 @@ try:
 
     def is_dalle(elem):
         try:
-            bic_id = elem.Category.Id.IntegerValue
+            bic_id = int(elem.Category.Id.Value)
         except Exception:
             return False
         for bic in CATS_DALLES:
-            if bic_id == ElementId(bic).IntegerValue:
+            if bic_id == int(ElementId(bic).Value):
                 return True
         return False
 
@@ -931,7 +931,7 @@ try:
             u"Mur : {}   [Id {}]\n"
             u"Longueur {:.2f} m   |   Epaisseur {:.0f} cm   |   "
             u"Hauteur {:.2f} m  (de {:+.2f} m a {:+.2f} m)"
-        ).format(type_mur, wall.Id.IntegerValue,
+        ).format(type_mur, int(wall.Id.Value),
                  ft_to_m(longueur), ft_to_m(epaisseur) * 100.0,
                  ft_to_m(z_haut - z_bas), ft_to_m(z_bas), ft_to_m(z_haut))
 
@@ -1100,7 +1100,7 @@ try:
             vue.Name = nom_vue
 
             gabarit_applique = False
-            if template_id.IntegerValue != -1:
+            if int(template_id.Value) != -1:
                 # Gabarit applique en dernier : il pilote echelle, niveau de
                 # detail et affichage, et ecraserait des reglages poses avant.
                 # Un echec ici ne doit pas faire perdre la vue : on retombe

@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.2.0"
+SCRIPT_VERSION = "2.2.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Parametres Familles"
 # =============================================================================
@@ -301,9 +301,9 @@ try:
             eid = p.AsElementId()
             if eid == ElementId.InvalidElementId: return u"-"
             e = doc.GetElement(eid)
-            if e is None: return str(eid.IntegerValue)
+            if e is None: return str(int(eid.Value))
             try: return e.Name
-            except: return str(eid.IntegerValue)
+            except: return str(int(eid.Value))
         return u"-"
 
     def validate_and_convert(symbol, param_name, str_value):

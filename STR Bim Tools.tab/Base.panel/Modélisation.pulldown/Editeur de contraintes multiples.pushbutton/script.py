@@ -12,7 +12,7 @@ __doc__ = "Cale les contraintes de plusieurs éléments sur les niveaux les plus
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Editeur de contraintes multiples"
 # =============================================================================
@@ -56,7 +56,7 @@ def detect_type(elem):
     if isinstance(elem, FamilyInstance):
         cat = elem.Category
         if cat is None: return None
-        cid = cat.Id.IntegerValue
+        cid = int(cat.Id.Value)
         if cid == int(BuiltInCategory.OST_StructuralColumns): return "column"
         if cid == int(BuiltInCategory.OST_StructuralFraming): return "framing"
     return None
@@ -67,7 +67,7 @@ TYPE_LABELS = {"wall": u"Mur", "floor": u"Sol",
 def get_bounds(elem):
     bb = elem.get_BoundingBox(None)
     if bb is None:
-        raise Exception("Bounding box introuvable ID={}.".format(elem.Id.IntegerValue))
+        raise Exception("Bounding box introuvable ID={}.".format(int(elem.Id.Value)))
     cx = (bb.Min.X + bb.Max.X) / 2.0
     cy = (bb.Min.Y + bb.Max.Y) / 2.0
     return bb.Min.Z, bb.Max.Z, cx, cy
@@ -148,7 +148,7 @@ def find_closest(z_ft, levels_data):
 def get_floor_z_ref(floor):
     p_lvl = floor.get_Parameter(BuiltInParameter.LEVEL_PARAM)
     p_off = floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)
-    if p_lvl and p_lvl.AsElementId().IntegerValue != -1 and p_off:
+    if p_lvl and int(p_lvl.AsElementId().Value) != -1 and p_off:
         lvl = doc.GetElement(p_lvl.AsElementId())
         if lvl: return lvl.Elevation + p_off.AsDouble()
     bb = floor.get_BoundingBox(None)
@@ -267,7 +267,7 @@ class ReportForm(WinForms.Form):
             lv.Columns.Add(col)
 
         for d in self.results:
-            item = WinForms.ListViewItem(str(d["elem"].Id.IntegerValue))
+            item = WinForms.ListViewItem(str(int(d["elem"].Id.Value)))
             item.SubItems.Add(TYPE_LABELS.get(d["type"], d["type"]))
             item.SubItems.Add(u"{:.1f}".format(d["z_bot_cm"]))
             item.SubItems.Add(u"{:.1f}".format(d["z_top_cm"]))
@@ -366,7 +366,7 @@ for typ, elems in elems_by_type.items():
         try:
             results.append(compute_fn[typ](elem, levels_data))
         except Exception as ex:
-            msg = u"ID {} : {}".format(elem.Id.IntegerValue, str(ex))
+            msg = u"ID {} : {}".format(int(elem.Id.Value), str(ex))
             errors.append(msg)
             results.append({
                 "elem": elem, "type": typ,
@@ -385,7 +385,7 @@ with Transaction(doc, u"Recalibrage automatique contraintes") as t:
             apply_result(data)
         except Exception as ex:
             data["error"] = str(ex)
-            errors.append(u"ID {} : {}".format(data["elem"].Id.IntegerValue, str(ex)))
+            errors.append(u"ID {} : {}".format(int(data["elem"].Id.Value), str(ex)))
     t.Commit()
 
 WinForms.Application.Run(ReportForm(results, errors))

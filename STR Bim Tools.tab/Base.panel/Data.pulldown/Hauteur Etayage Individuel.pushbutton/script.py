@@ -29,24 +29,14 @@ from Autodesk.Revit.DB import (
 )
 from System.Collections.Generic import List as DotNetList
 
-# Groupe "Cotes" : GroupTypeId.Geometry (Revit 2024+) | PG_GEOMETRY (Revit <2024)
+# Groupe "Cotes" et type Texte en ForgeTypeId (Revit 2024+). Les anciennes
+# enumerations de groupe et de type sont retirees des versions recentes.
+from Autodesk.Revit.DB import GroupTypeId, SpecTypeId
 try:
-    from Autodesk.Revit.DB import GroupTypeId
-    try:
-        PARAM_GROUP = GroupTypeId.Geometry
-    except AttributeError:
-        PARAM_GROUP = GroupTypeId.Data
-except ImportError:
-    from Autodesk.Revit.DB import BuiltInParameterGroup
-    PARAM_GROUP = BuiltInParameterGroup.PG_GEOMETRY
-
-try:
-    from Autodesk.Revit.DB import SpecTypeId
-    PARAM_SPEC = SpecTypeId.String.Text
-    USE_FORGE_SPEC = True
-except ImportError:
-    from Autodesk.Revit.DB import ParameterType
-    USE_FORGE_SPEC = False
+    PARAM_GROUP = GroupTypeId.Geometry
+except AttributeError:
+    PARAM_GROUP = GroupTypeId.Data
+PARAM_SPEC = SpecTypeId.String.Text
 
 from System.Windows.Markup import XamlReader
 
@@ -54,7 +44,7 @@ from pyrevit import revit, forms, script
 
 # ─── CONFIG ────────────────────────────────────────────────────────────────────
 
-SCRIPT_VERSION       = u"1.2"
+SCRIPT_VERSION       = u"1.2.1"
 SCRIPT_AUTHOR        = u"Tony Varin"
 TOOL_NAME            = u"Hauteur Etayage Individuel"
 PARAM_AUTO           = "STR_Hauteur_Etayage_Auto"
@@ -144,10 +134,7 @@ def create_shared_parameters(doc, app, params_to_create):
     for param_name in params_to_create:
         ext_defn = grp.Definitions.get_Item(param_name)
         if ext_defn is None:
-            if USE_FORGE_SPEC:
-                opts = ExternalDefinitionCreationOptions(param_name, PARAM_SPEC)
-            else:
-                opts = ExternalDefinitionCreationOptions(param_name, ParameterType.Text)
+            opts = ExternalDefinitionCreationOptions(param_name, PARAM_SPEC)
             opts.Visible = True
             ext_defn = grp.Definitions.Create(opts)
 
@@ -243,7 +230,7 @@ def create_3d_view(doc, uidoc, floor_sup, floor_inf):
     )
 
     view_name = u"Etayage_{}_{}".format(
-        floor_sup.Id.IntegerValue, floor_inf.Id.IntegerValue)
+        int(floor_sup.Id.Value), int(floor_inf.Id.Value))
 
     ids = DotNetList[ElementId]()
     ids.Add(floor_sup.Id)
@@ -257,7 +244,7 @@ def create_3d_view(doc, uidoc, floor_sup, floor_inf):
         try:
             view3d.Name = view_name
         except Exception:
-            view3d.Name = view_name + u"_{}".format(view3d.Id.IntegerValue)
+            view3d.Name = view_name + u"_{}".format(int(view3d.Id.Value))
         view3d.SetSectionBox(sbox)
         view3d.IsSectionBoxActive = True
         view3d.IsolateElementsTemporary(ids)

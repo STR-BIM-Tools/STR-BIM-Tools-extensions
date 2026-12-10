@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.2.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Quantification Lamelles carbone"
 # =============================================================================
@@ -433,7 +433,7 @@ try:
     # =========================================================================
     class Lamelle(object):
         def __init__(self, el):
-            self.element_id  = el.Id.IntegerValue
+            self.element_id  = int(el.Id.Value)
             self.famille     = u""
             self.type_name   = u""
             self.serie       = DASH
@@ -608,7 +608,7 @@ try:
                 continue
             for el in lot:
                 try:
-                    eid = el.Id.IntegerValue
+                    eid = int(el.Id.Value)
                 except Exception:
                     continue
                 if eid in vus:
@@ -765,7 +765,7 @@ try:
                 eid = p.AsElementId()
                 cible = doc.GetElement(eid)
                 return u"Id {} -> {}".format(
-                    eid.IntegerValue, _nom_element(cible) or u"-")
+                    int(eid.Value), _nom_element(cible) or u"-")
         except Exception:
             pass
         return u"(illisible)"
@@ -781,7 +781,7 @@ try:
             (u"el.Symbol.Name",              lambda: el.Symbol.Name),
             (u"el.Symbol.Family",            lambda: el.Symbol.Family),
             (u"el.Symbol.Family.Name",       lambda: el.Symbol.Family.Name),
-            (u"el.GetTypeId().IntegerValue", lambda: el.GetTypeId().IntegerValue),
+            (u"el.GetTypeId().Value",        lambda: int(el.GetTypeId().Value)),
             (u"doc.GetElement(typeId)",      lambda: doc.GetElement(el.GetTypeId())),
             (u"ElementType.Name",            lambda: doc.GetElement(el.GetTypeId()).Name),
             (u"ElementType.FamilyName",      lambda: doc.GetElement(el.GetTypeId()).FamilyName),
@@ -812,7 +812,7 @@ try:
     def _decrire(el, tous_params=False):
         L = []
         try:
-            eid = el.Id.IntegerValue
+            eid = int(el.Id.Value)
         except Exception:
             eid = -1
         fam, typ, orig = _noms_famille_type(el)

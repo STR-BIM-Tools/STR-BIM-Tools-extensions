@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.7.0"
+SCRIPT_VERSION = "1.7.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur face"
 # =============================================================================
@@ -217,7 +217,7 @@ try:
         try:
             fid = ElementId(BuiltInParameter.VIS_GRAPHICS_FILTERS)
             libres = gabarit.GetNonControlledTemplateParameterIds()
-            return not any(i.IntegerValue == fid.IntegerValue for i in libres)
+            return not any(int(i.Value) == int(fid.Value) for i in libres)
         except Exception:
             return False
 
@@ -963,7 +963,7 @@ try:
                 u"Impossible de retrouver la face cliquee.\n\n"
                 u"Element : {} ({}, id {})\nSource : {}\n\n"
                 u"Lectures de geometrie essayees :\n- {}".format(
-                    cat, type(elem).__name__, elem.Id.IntegerValue, source,
+                    cat, type(elem).__name__, int(elem.Id.Value), source,
                     u"\n- ".join(essais)))
             return
 

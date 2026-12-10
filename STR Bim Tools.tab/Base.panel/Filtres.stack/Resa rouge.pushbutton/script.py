@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Résa Rouge"
 FILTER_NAME    = u"STR_RES_H_CIRC/RECT"
@@ -64,8 +64,8 @@ try:
     except Exception:
         pass
 
-    existing_ids    = set(fid.IntegerValue for fid in active_view.GetFilters())
-    already_in_view = target_filter.Id.IntegerValue in existing_ids
+    existing_ids    = set(int(fid.Value) for fid in active_view.GetFilters())
+    already_in_view = int(target_filter.Id.Value) in existing_ids
 
     t = Transaction(doc, u"STR - Filtre Démol {}".format(FILTER_NAME))
     t.Start()

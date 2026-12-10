@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Rapport de Matériaux"
 # =============================================================================
@@ -152,7 +152,7 @@ try:
             ALL_CATEGORIES[_label] = _bic
 
     all_phases      = [doc.Phases.get_Item(i) for i in range(doc.Phases.Size)]
-    phase_order_map = {ph.Id.IntegerValue: idx for idx, ph in enumerate(all_phases)}
+    phase_order_map = {int(ph.Id.Value): idx for idx, ph in enumerate(all_phases)}
     phase_name_map  = {ph.Name: ph.Id for ph in all_phases}
     phase_names     = [ph.Name for ph in all_phases]
 
@@ -207,8 +207,8 @@ try:
     def classify_phase_status(el, sel_phase_order):
         created_id    = get_phase_id(el, BuiltInParameter.PHASE_CREATED)
         demolished_id = get_phase_id(el, BuiltInParameter.PHASE_DEMOLISHED)
-        created_ord   = phase_order_map.get(created_id.IntegerValue,    None)
-        demol_ord     = phase_order_map.get(demolished_id.IntegerValue, None)
+        created_ord   = phase_order_map.get(int(created_id.Value),    None)
+        demol_ord     = phase_order_map.get(int(demolished_id.Value), None)
         if created_ord is None: return None
         if created_ord < sel_phase_order:
             if demol_ord is not None and demol_ord <= sel_phase_order:
@@ -237,13 +237,13 @@ try:
             for mid in mat_ids:
                 mat  = doc.GetElement(mid)
                 name = safe_material_name(mat)
-                key  = (mid.IntegerValue, name)
+                key  = (int(mid.Value), name)
                 try: vol = to_m3(el.GetMaterialVolume(mid))
                 except: stats["nb_volume_errors"] += 1; continue
                 if vol <= 0.0: stats["nb_zero_volume"] += 1; continue
                 if key not in buckets[phase_status]:
                     buckets[phase_status][key] = {"name": name, "volume": 0.0,
-                                                   "material_id": mid.IntegerValue}
+                                                   "material_id": int(mid.Value)}
                 buckets[phase_status][key]["volume"] += vol
         sorted_buckets = OrderedDict()
         for phase_key, phase_label in PHASE_BUCKETS.items():
@@ -365,7 +365,7 @@ try:
     selected_phase_name  = sel_dlg.result_phase
     selected_categories  = sel_dlg.result_cats
     selected_phase_id    = phase_name_map[selected_phase_name]
-    selected_phase_order = phase_order_map.get(selected_phase_id.IntegerValue, 0)
+    selected_phase_order = phase_order_map.get(int(selected_phase_id.Value), 0)
     CATEGORIES           = OrderedDict((k, ALL_CATEGORIES[k]) for k in selected_categories)
 
     # =========================================================================

@@ -1,5 +1,5 @@
 title: Lamelles carbone
 tooltip: "Quantifie les lamelles carbone collées et leurs ancrages. Export Excel."
 author: Tony VARIN
-version: 1.2.0
+version: 1.2.1
 min_revit_ver: 2024

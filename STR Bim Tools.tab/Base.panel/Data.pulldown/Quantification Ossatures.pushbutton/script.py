@@ -5,7 +5,7 @@ __author__  = "Tony VARIN"
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Quantification Ossatures & Poteaux"
 # =============================================================================
@@ -270,7 +270,7 @@ def build_rows(all_elements, active_categs, active_bats, active_mats=None):
                 # Cle : Materiau > Categorie > Type > Modele (tri dans cet ordre)
                 key   = u"{}||{}||{}||{}".format(mat, categ_name, label, modele)
 
-                groups[key]["elements"].append(el.Id.IntegerValue)
+                groups[key]["elements"].append(int(el.Id.Value))
                 groups[key]["volume"]    += vol
                 groups[key]["categorie"]  = categ_name
                 groups[key]["modele"]     = modele

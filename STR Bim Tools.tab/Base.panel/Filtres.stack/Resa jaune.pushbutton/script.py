@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.1.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Résa jaune"
 FILTER_NAME    = u"STR_RES_H_CIRC/RECT"
@@ -69,8 +69,8 @@ try:
         pass
 
     # -- Application --
-    existing_ids = set(fid.IntegerValue for fid in active_view.GetFilters())
-    already_in_view = target_filter.Id.IntegerValue in existing_ids
+    existing_ids = set(int(fid.Value) for fid in active_view.GetFilters())
+    already_in_view = int(target_filter.Id.Value) in existing_ids
 
     t = Transaction(doc, u"STR - Appliquer filtre {}".format(FILTER_NAME))
     t.Start()

@@ -13,7 +13,7 @@ Engine     : IronPython 2.7
 __doc__ = "Déjoint la géométrie des éléments sélectionnés."
 
 # ── CONFIG ─────────────────────────────────────────────────────────────────────
-SCRIPT_VERSION          = u"3.2"
+SCRIPT_VERSION          = u"3.2.1"
 SCRIPT_AUTHOR           = u"Tony Varin"
 TOOL_NAME               = u"Detacher Geometrie"
 
@@ -166,12 +166,12 @@ def main():
     processed_pairs = set()  # évite de traiter (A,B) et (B,A)
 
     def pair_key(id_a, id_b):
-        a, b = id_a.IntegerValue, id_b.IntegerValue
+        a, b = int(id_a.Value), int(id_b.Value)
         return (min(a, b), max(a, b))
 
     # Collecte tous les éléments du doc pour chercher les voisins joints
     all_ids = set(
-        e.Id.IntegerValue
+        int(e.Id.Value)
         for e in FilteredElementCollector(doc).WhereElementIsNotElementType().ToElements()
         if e is not None and e.IsValidObject
     )
@@ -187,12 +187,12 @@ def main():
                 joined_ids = JoinGeometryUtils.GetJoinedElements(doc, elem)
             except Exception as ex:
                 errors.append(u"ID {0} — impossible de lire les joins : {1}".format(
-                    elem.Id.IntegerValue, str(ex)))
+                    int(elem.Id.Value), str(ex)))
                 continue
 
             if not joined_ids or joined_ids.Count == 0:
                 skipped.append(u"ID {0} ({1}) — aucun élément joint".format(
-                    elem.Id.IntegerValue,
+                    int(elem.Id.Value),
                     elem.Category.Name if elem.Category else u"?"
                 ))
                 continue
@@ -213,8 +213,8 @@ def main():
                         ok_count += 1
                 except Exception as ex:
                     errors.append(u"IDs {0}↔{1} — {2}".format(
-                        elem.Id.IntegerValue,
-                        other_id.IntegerValue,
+                        int(elem.Id.Value),
+                        int(other_id.Value),
                         str(ex)
                     ))
 

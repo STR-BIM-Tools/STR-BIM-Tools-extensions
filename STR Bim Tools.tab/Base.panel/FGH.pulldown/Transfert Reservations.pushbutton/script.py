@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "3.12.1"
+SCRIPT_VERSION = "3.12.2"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Reservations RES vs STR"
 # =============================================================================
@@ -370,7 +370,7 @@ def _get_param_value_str(element, param_name):
             return str(p.AsInteger())
         elif st == StorageType.ElementId:
             eid = p.AsElementId()
-            return str(eid.IntegerValue) if eid else ""
+            return str(int(eid.Value)) if eid else ""
     except Exception:
         pass
     return ""

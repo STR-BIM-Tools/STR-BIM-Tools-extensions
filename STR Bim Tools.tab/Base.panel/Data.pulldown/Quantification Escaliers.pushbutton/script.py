@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Quantification Escaliers"
 # =============================================================================
@@ -356,25 +356,25 @@ try:
                 if isinstance(el, Stairs):
                     try:
                         for rid in el.GetStairsRuns():
-                            child_ids.add(rid.IntegerValue)
+                            child_ids.add(int(rid.Value))
                     except Exception:
                         pass
                     try:
                         for lid in el.GetStairsLandings():
-                            child_ids.add(lid.IntegerValue)
+                            child_ids.add(int(lid.Value))
                     except Exception:
                         pass
 
         for el in stairs_els:
-            if el.Id.IntegerValue in seen_ids:
+            if int(el.Id.Value) in seen_ids:
                 continue
             # Ignorer les sous-elements si on les detecte dans OST_Stairs
-            if el.Id.IntegerValue in child_ids:
+            if int(el.Id.Value) in child_ids:
                 continue
-            seen_ids.add(el.Id.IntegerValue)
+            seen_ids.add(int(el.Id.Value))
 
             sd = StairData()
-            sd.element_id = el.Id.IntegerValue
+            sd.element_id = int(el.Id.Value)
             sd.element    = el
             sd.source     = u"Escalier Revit"
             sd.niveau     = get_level_name(el)
@@ -465,16 +465,16 @@ try:
             except Exception:
                 continue
             for el in els:
-                if el.Id.IntegerValue in seen_ids:
+                if int(el.Id.Value) in seen_ids:
                     continue
                 fam, typ = get_family_type_names(el)
                 combined = (fam + u" " + typ).lower()
                 if not any(kw in combined for kw in KEYWORDS):
                     continue
-                seen_ids.add(el.Id.IntegerValue)
+                seen_ids.add(int(el.Id.Value))
 
                 sd = StairData()
-                sd.element_id = el.Id.IntegerValue
+                sd.element_id = int(el.Id.Value)
                 sd.element    = el
                 sd.source     = u"Famille / In-situ"
                 sd.famille    = fam
@@ -533,7 +533,7 @@ try:
                            .WhereElementIsNotElementType()
                            .ToElements())
                 for sub in sub_els:
-                    if sub.Id.IntegerValue not in child_ids:
+                    if int(sub.Id.Value) not in child_ids:
                         orphan_count += 1
             except Exception:
                 pass

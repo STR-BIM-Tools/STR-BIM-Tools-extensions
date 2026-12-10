@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "4.1.0"
+SCRIPT_VERSION = "4.1.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Coupe sur mur lie"
 # =============================================================================
@@ -549,7 +549,7 @@ def main():
 
     # Gabarit de vue
     template_id = get_view_template_id(doc, VIEW_TEMPLATE_NAME)
-    if template_id.IntegerValue == -1:
+    if int(template_id.Value) == -1:
         forms.alert(
             u"Gabarit de vue '{}' introuvable.\nLa vue sera creee sans gabarit.".format(
                 VIEW_TEMPLATE_NAME),
@@ -660,7 +660,7 @@ def main():
         section_view.ChangeTypeId(section_type.Id)
 
         # Application du gabarit de vue
-        if template_id.IntegerValue != -1:
+        if int(template_id.Value) != -1:
             section_view.ViewTemplateId = template_id
 
         t.Commit()
@@ -674,7 +674,7 @@ def main():
             u"Coupe creee avec succes !\n\nNom : {}\nType : {}\nGabarit : {}\nLongueur : {:.2f} m ({} mur(s))".format(
                 final_name,
                 type_name_str,
-                VIEW_TEMPLATE_NAME if template_id.IntegerValue != -1 else u"(aucun)",
+                VIEW_TEMPLATE_NAME if int(template_id.Value) != -1 else u"(aucun)",
                 chain_length_final / M2FT,
                 len(segments)
             ),

@@ -2,13 +2,13 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "3.0.1"
+SCRIPT_VERSION = "3.0.2"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Renommage Parametres Partages"
 # =============================================================================
 __title__ = "Renommage\nParametres"
 __doc__ = "Renomme des paramètres partagés du projet."
-__version__ = "3.0.1"
+__version__ = "3.0.2"
 
 import os, shutil, unicodedata, clr
 from datetime import datetime
@@ -26,8 +26,16 @@ from pyrevit import revit, DB, forms, script
 from Autodesk.Revit.DB import (
     Transaction, SubTransaction,
     FilteredElementCollector, SharedParameterElement,
-    LabelUtils, BuiltInParameterGroup
+    LabelUtils
 )
+
+# Groupes de parametres : ForgeTypeId (GroupTypeId) depuis Revit 2024.
+# BuiltInParameterGroup est obsolete depuis 2024 et absent des versions
+# recentes : il n'est plus importe qu'en dernier recours.
+try:
+    from Autodesk.Revit.DB import GroupTypeId
+except ImportError:
+    GroupTypeId = None
 
 doc    = revit.doc
 app    = doc.Application
@@ -116,18 +124,18 @@ def guid_to_ext_defn_map(def_file):
 # ─────────────────────────────────────────────────────────────────────────────
 def get_group_label(definition):
     try:
-        return LabelUtils.GetLabelFor(definition.ParameterGroup)
+        return LabelUtils.GetLabelForGroup(definition.GetGroupTypeId())
     except Exception:
         pass
     try:
-        return LabelUtils.GetLabelFor(definition.GetGroupTypeId())
+        return LabelUtils.GetLabelFor(definition.ParameterGroup)
     except Exception:
         return u""
 
 
 def get_type_label(definition):
     try:
-        return LabelUtils.GetLabelFor(definition.GetDataType())
+        return LabelUtils.GetLabelForSpec(definition.GetDataType())
     except Exception:
         pass
     try:
@@ -137,10 +145,20 @@ def get_type_label(definition):
 
 
 def get_param_group(definition):
+    """Groupe du parametre pour le re-Insert : ForgeTypeId (Revit 2024+),
+    BuiltInParameterGroup seulement si GetGroupTypeId n'existe pas."""
+    try:
+        return definition.GetGroupTypeId()
+    except Exception:
+        pass
     try:
         return definition.ParameterGroup
     except Exception:
-        return BuiltInParameterGroup.PG_DATA
+        pass
+    if GroupTypeId is not None:
+        return GroupTypeId.Data
+    from Autodesk.Revit.DB import BuiltInParameterGroup
+    return BuiltInParameterGroup.PG_DATA
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -154,7 +172,7 @@ class ParamRow(object):
         self.NewName    = name
         self.Groupe     = group
         self.TypeDonnee = datatype
-        self.ParamGroup = param_group   # BuiltInParameterGroup pour le re-Insert
+        self.ParamGroup = param_group   # groupe (ForgeTypeId) pour le re-Insert
 
 
 # ─────────────────────────────────────────────────────────────────────────────

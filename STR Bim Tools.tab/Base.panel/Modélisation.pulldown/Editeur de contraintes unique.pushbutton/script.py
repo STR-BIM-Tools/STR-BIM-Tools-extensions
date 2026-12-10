@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Editeur de contraintes"
 # =============================================================================
@@ -67,7 +67,7 @@ def get_bounds_cm(elem):
 
 def get_param_level_name(elem, bip):
     p = elem.get_Parameter(bip)
-    if p and p.AsElementId().IntegerValue != -1:
+    if p and int(p.AsElementId().Value) != -1:
         lvl = doc.GetElement(p.AsElementId())
         return lvl.Name if lvl else None
     return None
@@ -78,7 +78,7 @@ def detect_type(elem):
     if isinstance(elem, FamilyInstance):
         cat = elem.Category
         if cat is None: return None
-        cid = cat.Id.IntegerValue
+        cid = int(cat.Id.Value)
         if cid == int(BuiltInCategory.OST_StructuralColumns): return "column"
         if cid == int(BuiltInCategory.OST_StructuralFraming): return "framing"
         if cid == int(BuiltInCategory.OST_GenericModel):      return "generic"
@@ -87,7 +87,7 @@ def detect_type(elem):
 def get_floor_z_ref(floor):
     p_lvl = floor.get_Parameter(BuiltInParameter.LEVEL_PARAM)
     p_off = floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)
-    if p_lvl and p_lvl.AsElementId().IntegerValue != -1 and p_off:
+    if p_lvl and int(p_lvl.AsElementId().Value) != -1 and p_off:
         lvl = doc.GetElement(p_lvl.AsElementId())
         if lvl: return lvl.Elevation + p_off.AsDouble()
     bb = floor.get_BoundingBox(None)
@@ -105,7 +105,7 @@ def _find_generic_level_param(elem, writable_only=True):
         if writable_only and p.IsReadOnly: continue
         if p.StorageType != StorageType.ElementId: continue
         eid = p.AsElementId()
-        if eid is None or eid.IntegerValue == -1: continue
+        if eid is None or int(eid.Value) == -1: continue
         el = doc.GetElement(eid)
         if isinstance(el, Level): return p
     return None
@@ -234,7 +234,7 @@ def run_wall_form(elem, levels_dict, z_bot_cm, z_top_cm):
 
     def _rlvl(bip):
         p = elem.get_Parameter(bip)
-        if p and p.AsElementId().IntegerValue != -1:
+        if p and int(p.AsElementId().Value) != -1:
             return doc.GetElement(p.AsElementId())
         return None
     def _roff(bip):
@@ -438,7 +438,7 @@ def run_column_form(elem, levels_dict, z_bot_cm, z_top_cm):
 
     def _rlvl(bip):
         p = elem.get_Parameter(bip)
-        if p and p.AsElementId().IntegerValue != -1:
+        if p and int(p.AsElementId().Value) != -1:
             return doc.GetElement(p.AsElementId())
         return None
     def _roff(bip):
@@ -544,7 +544,7 @@ def run_column_form(elem, levels_dict, z_bot_cm, z_top_cm):
 def run_framing_form(elem, levels_dict, z_bot_cm, z_top_cm):
     p_lvl = elem.get_Parameter(BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM)
     p_off = elem.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
-    cur_lvl    = doc.GetElement(p_lvl.AsElementId())                  if p_lvl and p_lvl.AsElementId().IntegerValue != -1 else None
+    cur_lvl    = doc.GetElement(p_lvl.AsElementId())                  if p_lvl and int(p_lvl.AsElementId().Value) != -1 else None
     cur_off_ft = p_off.AsDouble() if p_off else 0.0
     z_cm = ft_to_cm(cur_lvl.Elevation + cur_off_ft) if cur_lvl else (z_bot_cm + z_top_cm) / 2.0
 

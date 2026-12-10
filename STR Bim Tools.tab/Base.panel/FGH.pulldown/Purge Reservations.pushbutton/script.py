@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.1.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Purge Reservations Supprimees"
 # =============================================================================
@@ -439,7 +439,7 @@ def purge_reservations(elements):
                     nb_ok += 1
                 except Exception as ex:
                     nb_err += 1
-                    num = _get_param_str(e, PARAM_NUM) or str(e.Id.IntegerValue)
+                    num = _get_param_str(e, PARAM_NUM) or str(int(e.Id.Value))
                     err_lines.append(u"  {} : {}".format(num, str(ex)))
 
     except Exception:

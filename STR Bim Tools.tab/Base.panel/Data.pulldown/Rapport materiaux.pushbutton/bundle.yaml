@@ -1,5 +1,5 @@
 title: Rapport de Matériaux
 tooltip: "Volumes de matériaux par phase (existant, démoli, nouveau). Export Excel."
 author: Tony VARIN
-version: 2.0.0
+version: 2.0.1
 min_revit_ver: 2024

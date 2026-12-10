@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.2.0"
+SCRIPT_VERSION = "2.2.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = u"Quantification Platines"
 # =============================================================================
@@ -219,7 +219,7 @@ try:
         """(famille, type) — resultat mis en cache par identifiant de type."""
         try:
             tid = el.GetTypeId()
-            key = (d.Title, tid.IntegerValue)
+            key = (d.Title, int(tid.Value))
         except Exception:
             tid, key = None, None
         if key is not None and key in _TYPE_NAME_CACHE:
@@ -676,7 +676,7 @@ try:
             return []
 
     def _fill_common(pd, el, d, source, is_link, provenance):
-        pd.element_id = el.Id.IntegerValue
+        pd.element_id = int(el.Id.Value)
         pd.is_link    = is_link
         pd.source     = source
         pd.provenance = provenance
@@ -785,7 +785,7 @@ try:
                         names_out.add(u"{}   [{}]".format(fam, get_category_name(el)))
                     if not any(kw in (_norm(fam) + u" " + _norm(typ)) for kw in keywords):
                         continue
-                    if el.Id.IntegerValue in deja:
+                    if int(el.Id.Value) in deja:
                         continue
                     _sol, _st = get_solids(el, allow_view=not is_link)
                     m = measure_solids(_sol)
@@ -1115,7 +1115,7 @@ try:
         for i, el in enumerate(conns[:5], start=1):
             fam, typ = get_family_type_names(el, doc)
             L.append(u"")
-            L.append(u"  [{}] Id {} — {} / {}".format(i, el.Id.IntegerValue, fam, typ))
+            L.append(u"  [{}] Id {} — {} / {}".format(i, int(el.Id.Value), fam, typ))
             L.append(u"  Classe .NET : {}".format(type(el).__name__))
             try:
                 bb = el.get_BoundingBox(None)

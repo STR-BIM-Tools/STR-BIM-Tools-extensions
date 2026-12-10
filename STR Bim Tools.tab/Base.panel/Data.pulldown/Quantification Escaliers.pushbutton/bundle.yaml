@@ -1,5 +1,5 @@
 title: Quantification Escaliers
 tooltip: "Quantifie les escaliers (volume, marches, volées). Export Excel."
 author: Tony VARIN
-version: 1.0.0
+version: 1.0.1
 min_revit_ver: 2024

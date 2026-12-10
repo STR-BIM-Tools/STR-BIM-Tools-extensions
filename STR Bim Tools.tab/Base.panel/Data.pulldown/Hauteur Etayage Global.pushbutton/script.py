@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Hauteur Etayage"
 # =============================================================================
@@ -32,25 +32,14 @@ from Autodesk.Revit.DB import (
     CategorySet, StorageType, BuiltInParameter
 )
 
-# Revit 2024 : BuiltInParameterGroup → GroupTypeId
-# Revit 2024 : ParameterType        → SpecTypeId (ForgeTypeId)
+# Groupe "Cotes" et type Texte en ForgeTypeId (Revit 2024+). Les anciennes
+# enumerations de groupe et de type sont retirees des versions recentes.
+from Autodesk.Revit.DB import GroupTypeId, SpecTypeId
 try:
-    from Autodesk.Revit.DB import GroupTypeId
-    try:
-        PARAM_GROUP = GroupTypeId.Geometry
-    except AttributeError:
-        PARAM_GROUP = GroupTypeId.Data
-except ImportError:
-    from Autodesk.Revit.DB import BuiltInParameterGroup
-    PARAM_GROUP = BuiltInParameterGroup.PG_GEOMETRY
-
-try:
-    from Autodesk.Revit.DB import SpecTypeId
-    PARAM_SPEC = SpecTypeId.String.Text
-    USE_FORGE_SPEC = True
-except ImportError:
-    from Autodesk.Revit.DB import ParameterType
-    USE_FORGE_SPEC = False
+    PARAM_GROUP = GroupTypeId.Geometry
+except AttributeError:
+    PARAM_GROUP = GroupTypeId.Data
+PARAM_SPEC = SpecTypeId.String.Text
 
 from pyrevit import revit, forms, script
 
@@ -122,10 +111,7 @@ def create_shared_parameters(doc, app, params_to_create):
     for param_name in params_to_create:
         ext_defn = grp.Definitions.get_Item(param_name)
         if ext_defn is None:
-            if USE_FORGE_SPEC:
-                opts = ExternalDefinitionCreationOptions(param_name, PARAM_SPEC)
-            else:
-                opts = ExternalDefinitionCreationOptions(param_name, ParameterType.Text)
+            opts = ExternalDefinitionCreationOptions(param_name, PARAM_SPEC)
             opts.Visible = True
             ext_defn = grp.Definitions.Create(opts)
 
