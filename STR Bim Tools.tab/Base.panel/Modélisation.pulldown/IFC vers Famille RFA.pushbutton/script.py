@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.0.2"
+SCRIPT_VERSION = "2.1.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -19,6 +19,10 @@ TOOL_NAME      = "IFC vers Famille RFA"
 #     produit des elements que l'export SAT ne sort pas (SAT vide, "Le modele
 #     importe est vide"), parce que les faces du fichier ne sont pas orientees
 #     de facon coherente.
+#
+#     2.1.0 : option "Fusionner les solides par element" (un groupe de
+#     boulons, une soudure, un tube = un seul solide). Union booleenne ; une
+#     piece dont l'union echoue reste un solide separe, rien n'est perdu.
 #
 #  2. Repli, si l'IFC contient autre chose que des facettes (extrusions,
 #     booleens...) : app.OpenIFCDocument(ifc) -> export SAT -> import SAT
@@ -81,7 +85,7 @@ try:
         SaveAsOptions, SATExportOptions, SATImportOptions,
         View, View3D, ViewType, ViewFamilyType, ViewFamily,
         ImportPlacement, Options, ViewDetailLevel,
-        Solid, GeometryInstance, FreeFormElement, SolidUtils,
+        Solid, GeometryInstance, FreeFormElement, SolidUtils, SubTransaction,
         BuiltInParameter, BuiltInCategory, CategoryType, XYZ,
         TessellatedShapeBuilder, TessellatedFace,
         TessellatedShapeBuilderTarget, TessellatedShapeBuilderFallback,
@@ -284,6 +288,71 @@ try:
         except Exception:
             return None
 
+    def _fusionner(solides):
+        """
+        Union des solides d'un meme element IFC. Retourne (liste, nb_fusions) :
+        le solide fusionne en tete, puis ceux dont l'union a echoue.
+        """
+        if len(solides) < 2:
+            return list(solides), 0
+        ordre = sorted(solides, key=lambda x: -x.Volume)
+        courant = ordre[0]
+        restes = []
+        nb = 0
+        for sol in ordre[1:]:
+            try:
+                uni = BooleanOperationsUtils.ExecuteBooleanOperation(
+                    courant, sol, BooleanOperationsType.Union)
+            except Exception:
+                uni = None
+            somme = courant.Volume + sol.Volume
+            if uni is not None and \
+                    uni.Volume >= max(courant.Volume, sol.Volume) - 1e-9 and \
+                    uni.Volume <= somme * 1.000001 + 1e-9:
+                courant = uni
+                nb += 1
+            else:
+                restes.append(sol)
+        return [courant] + restes, nb
+
+    def _creer_formes(fam_doc, sol, originaux):
+        """
+        Cree le FreeFormElement d'un solide. Si le solide fusionne est refuse
+        (plusieurs volumes disjoints), essaie volume par volume, puis revient
+        aux solides d'origine. Retourne (nb_crees, nb_rates).
+        """
+        try:
+            FreeFormElement.Create(fam_doc, sol)
+            return 1, 0
+        except Exception:
+            pass
+        if not originaux:
+            return 0, 1
+        st = SubTransaction(fam_doc)
+        st.Start()
+        try:
+            morceaux = list(SolidUtils.SplitVolumes(sol))
+            if len(morceaux) < 2:
+                raise Exception(u"non separable")
+            for m in morceaux:
+                FreeFormElement.Create(fam_doc, m)
+            st.Commit()
+            return len(morceaux), 0
+        except Exception:
+            try:
+                st.RollBack()
+            except Exception:
+                pass
+        nb = 0
+        rates = 0
+        for o in originaux:
+            try:
+                FreeFormElement.Create(fam_doc, o)
+                nb += 1
+            except Exception:
+                rates += 1
+        return nb, rates
+
     def _strategie_directe(ifc_path, rft_template, rfa_path, log_cb,
                            exclure_profils, bilan):
         """
@@ -298,6 +367,7 @@ try:
             raise str_ifc_geom.NonSupporte(u"aucun element a facettes")
         for classe, nom, _guid in donnees["exclus"]:
             log_cb(u"   exclu (profile) : {} | {}".format(classe, nom))
+        fusionner = bool(bilan.get("fusionner", True))
         bilan["profils_ifc"] = len(donnees["exclus"])
         bilan["retires_guid"] = len(donnees["exclus"])
         avert = bilan.setdefault("avertissements", [])
@@ -354,14 +424,30 @@ try:
                     elif echec:
                         trous_rates += 1
                 nb_crees = 0
-                for sol in solides:
-                    try:
-                        FreeFormElement.Create(fam_doc, sol)
-                        nb_crees += 1
-                    except Exception:
-                        rates += 1
+                nb_pieces = len(solides)
+                if fusionner and nb_pieces > 1:
+                    fusion, _nb_f = _fusionner(solides)
+                    # le solide fusionne d'abord (repli sur les pieces
+                    # d'origine qu'il contient), puis les pieces restees seules
+                    restes = fusion[1:]
+                    contenus = [x for x in solides
+                                if not any(x is r for r in restes)]
+                    n, r = _creer_formes(fam_doc, fusion[0], contenus)
+                    nb_crees += n
+                    rates += r
+                    for sol in restes:
+                        n, r = _creer_formes(fam_doc, sol, None)
+                        nb_crees += n
+                        rates += r
+                else:
+                    for sol in solides:
+                        n, r = _creer_formes(fam_doc, sol, None)
+                        nb_crees += n
+                        rates += r
                 nb_total += nb_crees
                 ligne = u"   {} : {} solide(s)".format(etiquette, nb_crees)
+                if fusionner and nb_pieces > 1:
+                    ligne += u" (fusion de {} pieces)".format(nb_pieces)
                 if pr["ouvertures"]:
                     ligne += u", {}/{} trou(s) perce(s)".format(
                         nb_trous, len(pr["ouvertures"]))
@@ -736,8 +822,10 @@ try:
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <CheckBox x:Name="chk_profils" Grid.Row="3" Grid.Column="1"
-                      FontSize="11" Margin="0,5,0,2"/>
+            <StackPanel Grid.Row="3" Grid.Column="1" Margin="0,5,0,2">
+              <CheckBox x:Name="chk_profils" FontSize="11" Margin="0,0,0,4"/>
+              <CheckBox x:Name="chk_fusion" FontSize="11"/>
+            </StackPanel>
 
             <TextBlock x:Name="lbl_src" Grid.Row="0" Grid.Column="0"
                        FontSize="11" FontWeight="SemiBold"
@@ -972,6 +1060,19 @@ try:
         chk_profils.Checked   += _on_profils
         chk_profils.Unchecked += _on_profils
 
+        chk_fusion = win.FindName("chk_fusion")
+        chk_fusion.Content = (u"Fusionner les solides par \u00e9l\u00e9ment (un groupe "
+                              u"de boulons, une soudure, un tube = un solide)")
+        chk_fusion.ToolTip = (u"Familles plus l\u00e9g\u00e8res. Une pi\u00e8ce dont "
+                              u"la fusion \u00e9choue reste un solide s\u00e9par\u00e9.")
+        chk_fusion.IsChecked = bool(prefs.get("fusionner", True))
+
+        def _on_fusion(s, e):
+            prefs["fusionner"] = bool(chk_fusion.IsChecked)
+            save_prefs(prefs)
+        chk_fusion.Checked   += _on_fusion
+        chk_fusion.Unchecked += _on_fusion
+
         def _refresh_dg():
             dg.ItemsSource = None
             dg.ItemsSource = rows
@@ -1092,7 +1193,7 @@ try:
                     _journal(msg)
                     do_events(dispatcher)
 
-                bilan = {}
+                bilan = {"fusionner": bool(chk_fusion.IsChecked)}
                 ok, result = convert_ifc_to_rfa(row._path, rft, out, _log,
                                                 bool(chk_profils.IsChecked), bilan)
 
