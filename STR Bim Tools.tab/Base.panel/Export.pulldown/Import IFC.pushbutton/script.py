@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.1"
+SCRIPT_VERSION = "1.0.2"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Import IFC"
 # =============================================================================
@@ -242,7 +242,11 @@ try:
         opts = IFCImportOptions()
         valeurs = [
             ("Action", getattr(IFCImportAction, action, None)),
-            ("Intent", getattr(IFCImportIntent, reglages["intention"], None)),
+            # Lier : toujours Reference, comme la commande "Lier IFC" de Revit
+            # qui ne propose pas d'autre intention.
+            ("Intent", getattr(IFCImportIntent,
+                               "Reference" if action == "Link"
+                               else reglages["intention"], None)),
             ("AutoJoin", bool(reglages["auto_join"])),
             ("AutocorrectOffAxisLines", bool(reglages["axes"])),
             ("ForceImport", bool(reglages["forcer"])),
@@ -800,6 +804,12 @@ try:
         it = cb.SelectedItem
         return it.Tag if it is not None else defaut
 
+    def selectionner(cb, tag):
+        for i in range(cb.Items.Count):
+            if cb.Items[i].Tag == tag:
+                cb.SelectedIndex = i
+                return
+
     def choisir_dossier(initial, description):
         dlg = FolderBrowserDialog()
         dlg.Description = description
@@ -854,7 +864,8 @@ try:
         F("cb_intention").ToolTip = (
             u"Référence : géométrie fidèle, non éditable, import rapide.\n"
             u"Paramétrique : tente de recréer des objets Revit ; comportement "
-            u"variable selon la version de Revit, à tester.")
+            u"variable selon la version de Revit, à tester.\n"
+            u"En mode Lier, Revit lie toujours en Référence.")
         F("chk_autojoin").Content = u"Joindre automatiquement les éléments"
         F("chk_axes").Content = u"Corriger les lignes légèrement hors axe"
         F("chk_forcer").Content = u"Forcer la réimportation (ignorer le cache)"
@@ -941,7 +952,9 @@ try:
         def lire_reglages():
             return {
                 "mode": "lier" if F("rb_lier").IsChecked else "ouvrir",
-                "intention": valeur_combo(F("cb_intention"), "Reference"),
+                "intention": (etat.get("intention_ouvrir") or "Reference")
+                             if F("rb_lier").IsChecked else
+                             valeur_combo(F("cb_intention"), "Reference"),
                 "auto_join": bool(F("chk_autojoin").IsChecked),
                 "axes": bool(F("chk_axes").IsChecked),
                 "forcer": bool(F("chk_forcer").IsChecked),
@@ -976,6 +989,17 @@ try:
             F("btn_cache").IsEnabled = local
             F("chk_aller_vue").IsEnabled = bool(F("chk_vue3d").IsChecked)
             F("btn_importer").Content = u"Lier" if lier else u"Convertir"
+            # Un lien IFC est toujours en Reference (comme "Lier IFC" de Revit).
+            # Le choix fait pour la conversion est garde et rendu au retour.
+            if lier != etat.get("mode_lier"):
+                if lier:
+                    etat["intention_ouvrir"] = valeur_combo(F("cb_intention"),
+                                                            "Reference")
+                    selectionner(F("cb_intention"), "Reference")
+                elif etat.get("intention_ouvrir"):
+                    selectionner(F("cb_intention"), etat["intention_ouvrir"])
+                etat["mode_lier"] = lier
+            F("cb_intention").IsEnabled = not lier
 
         def rafraichir():
             try:
