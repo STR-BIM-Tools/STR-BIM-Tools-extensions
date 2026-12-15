@@ -407,7 +407,55 @@ def composantes(faces):
             groupes[r] = []
             ordre.append(r)
         groupes[r].append(face)
-    return [groupes[r] for r in ordre]
+    return _recoller([groupes[r] for r in ordre])
+
+
+def _bord(faces):
+    """Aretes non orientees portees par une seule face du morceau."""
+    compte = {}
+    for face in faces:
+        for boucle in face:
+            nb = len(boucle)
+            for k in range(nb):
+                a = _cle(boucle[k])
+                b = _cle(boucle[(k + 1) % nb])
+                if a == b:
+                    continue
+                cle = (a, b) if a < b else (b, a)
+                compte[cle] = compte.get(cle, 0) + 1
+    return frozenset(k for k, v in compte.items() if v == 1)
+
+
+def _recoller(morceaux):
+    """
+    Reassemble les morceaux ouverts qui ont exactement le meme contour libre.
+
+    Quand deux blocs voisins partagent une face entiere (profile double
+    2I, cordons de soudure accoles), les aretes de cette face portent 4 faces
+    et chaque bloc sort coupe en deux : 5 faces d'un cote, la face commune
+    seule de l'autre. Deux morceaux de meme contour se referment l'un sur
+    l'autre ; on apparie d'abord le plus gros avec le plus petit.
+    """
+    fermes = []
+    ouverts = {}      # contour -> [morceaux]
+    ordre = []
+    for m in morceaux:
+        bord = _bord(m)
+        if not bord:
+            fermes.append(m)
+            continue
+        if bord not in ouverts:
+            ouverts[bord] = []
+            ordre.append(bord)
+        ouverts[bord].append(m)
+    for bord in ordre:
+        liste = sorted(ouverts[bord], key=len)
+        while len(liste) >= 2:
+            gros = liste.pop()          # le plus de faces
+            petit = liste.pop(0)        # le moins de faces
+            fermes.append(gros + petit)
+        fermes.extend(liste)            # morceau reste seul : non ferme
+    return fermes
 
 
 def volume_signe(faces):
