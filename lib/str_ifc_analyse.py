@@ -795,3 +795,43 @@ def resume_court(r):
         logiciel = logiciel[:38] + u".."
     nb = sum(1 for niv, _t in (r.get("alertes") or []) if niv == "attention")
     return schema, logiciel, nb
+
+
+# =============================================================================
+# GlobalId par classe (filtrage d'elements apres import)
+# =============================================================================
+# Profiles qu'un logiciel d'assemblage (IdeaConnection, Tekla...) exporte en
+# troncons autour du noeud : deja presents dans la maquette Revit.
+CLASSES_PROFILS = ("IFCBEAM", "IFCBEAMSTANDARDCASE", "IFCCOLUMN",
+                   "IFCCOLUMNSTANDARDCASE", "IFCMEMBER",
+                   "IFCMEMBERSTANDARDCASE")
+
+
+def guids_par_classe(chemin, classes):
+    """
+    {classe: [GlobalId, ...]} pour les classes demandees (noms en
+    majuscules, ex. "IFCBEAM"). Leve une exception si le fichier est illisible.
+    """
+    voulues = set(c.upper() for c in classes)
+    res = {}
+    dans_donnees = False
+    for instr, _l in _instructions(_lignes(chemin)):
+        if not dans_donnees:
+            if instr[:4].upper() == u"DATA":
+                dans_donnees = True
+            continue
+        if instr[0] != u"#":
+            continue
+        egal = instr.find(u"=")
+        par = instr.find(u"(", egal + 1)
+        if egal < 0 or par < 0:
+            continue
+        classe = instr[egal + 1:par].strip().upper()
+        if classe not in voulues:
+            continue
+        # GlobalId = premier argument, toujours une chaine de 22 caracteres
+        debut = instr.find(u"'", par)
+        fin = instr.find(u"'", debut + 1)
+        if debut > 0 and fin > debut:
+            res.setdefault(classe, []).append(instr[debut + 1:fin])
+    return res

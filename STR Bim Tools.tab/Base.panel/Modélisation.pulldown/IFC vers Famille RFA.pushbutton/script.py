@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.3.1"
+SCRIPT_VERSION = "1.4.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -11,6 +11,14 @@ TOOL_NAME      = "IFC vers Famille RFA"
 # dans une famille vierge (.rft) -> sauvegarde .rfa
 #
 # Double-clic sur une ligne ERREUR affiche le detail complet.
+#
+# 1.4.0 : option "Exclure les profiles". Les logiciels d'assemblage
+# (IdeaConnection...) exportent les troncons de poutres et poteaux autour du
+# noeud ; ils sont deja dans la maquette et feraient doublon dans la famille.
+# Ils sont supprimes du document IFC ouvert (jamais du fichier IFC) avant
+# l'export SAT : reperage par GlobalId lu dans le fichier IFC puis compare a
+# l'IfcGUID des elements importes, repli par categorie (ossature, poteaux).
+# Le statut "A VERIFIER" signale un fichier ou des profiles sont restes.
 #
 
 import clr, traceback
@@ -53,8 +61,18 @@ try:
         SaveAsOptions, SATExportOptions, SATImportOptions,
         View, View3D, ViewType, ViewFamilyType, ViewFamily,
         ImportPlacement, Options, ViewDetailLevel,
-        Solid, GeometryInstance, FreeFormElement, SolidUtils
+        Solid, GeometryInstance, FreeFormElement, SolidUtils,
+        BuiltInParameter, BuiltInCategory
     )
+    import str_ifc_analyse
+
+    # Categories de repli quand l'IfcGUID n'est pas lisible
+    _CATS_PROFILS = set()
+    for _nom_cat in ("OST_StructuralFraming", "OST_StructuralColumns",
+                     "OST_Columns"):
+        _bic = getattr(BuiltInCategory, _nom_cat, None)
+        if _bic is not None:
+            _CATS_PROFILS.add(int(_bic))
 
     app     = __revit__.Application
     doc     = __revit__.ActiveUIDocument.Document
@@ -205,7 +223,78 @@ try:
         fam_doc.Close(False)
 
     # -- Conversion : IFC -> projet Revit -> SAT -> famille ------------------
-    def _strategy_via_sat(ifc_path, rft_template, rfa_path, log_cb):
+    def _id_int(eid):
+        try:
+            return int(eid.Value)
+        except AttributeError:
+            return int(eid.IntegerValue)
+
+    def _ifc_guid(el, bip):
+        p = None
+        if bip is not None:
+            try:
+                p = el.get_Parameter(bip)
+            except Exception:
+                p = None
+        if p is None:
+            p = el.LookupParameter("IfcGUID")
+        if p is None or not p.HasValue:
+            return None
+        try:
+            return p.AsString()
+        except Exception:
+            return None
+
+    def _retirer_profils(ifc_doc, ifc_path, log_cb, bilan):
+        """
+        Supprime du document IFC ouvert les poutres / poteaux / barres.
+        Remplit bilan : profils_ifc, retires_guid, retires_cat.
+        """
+        guids = set()
+        for liste in str_ifc_analyse.guids_par_classe(
+                ifc_path, str_ifc_analyse.CLASSES_PROFILS).values():
+            guids.update(liste)
+        bilan["profils_ifc"] = len(guids)
+        if not guids:
+            return
+        log_cb(u"Retrait des profiles ({} dans l'IFC)...".format(len(guids)))
+        bip = getattr(BuiltInParameter, "IFC_GUID", None)
+        par_guid = []
+        par_cat = []
+        for el in FilteredElementCollector(ifc_doc).WhereElementIsNotElementType():
+            g = _ifc_guid(el, bip)
+            if g and g in guids:
+                par_guid.append(el.Id)
+                continue
+            try:
+                cat = el.Category
+                if cat is not None and _id_int(cat.Id) in _CATS_PROFILS:
+                    par_cat.append(el.Id)
+            except Exception:
+                pass
+        # Le repli par categorie ne sert que si aucun GUID n'a ete retrouve :
+        # sinon on risquerait de retirer une platine classee en ossature.
+        cibles = par_guid if par_guid else par_cat
+        if not cibles:
+            return
+        ids = List[ElementId]()
+        for i in cibles:
+            ids.Add(i)
+        t = Transaction(ifc_doc, u"STR - Retrait profiles")
+        t.Start()
+        try:
+            ifc_doc.Delete(ids)
+            t.Commit()
+        except Exception:
+            t.RollBack()
+            raise
+        if par_guid:
+            bilan["retires_guid"] = len(par_guid)
+        else:
+            bilan["retires_cat"] = len(par_cat)
+
+    def _strategy_via_sat(ifc_path, rft_template, rfa_path, log_cb,
+                          exclure_profils=False, bilan=None):
         """
         Ouvre le fichier IFC via OpenIFCDocument (lien/import IFC natif),
         exporte la geometrie en SAT, puis importe le SAT dans une famille vierge.
@@ -220,6 +309,10 @@ try:
         ifc_doc = app.OpenIFCDocument(ifc_path)
 
         try:
+            if exclure_profils:
+                _retirer_profils(ifc_doc, ifc_path, log_cb,
+                                 bilan if bilan is not None else {})
+
             # Export SAT depuis la vue 3D
             log_cb(u"Export geometrie SAT...")
             view3d = _get_or_create_3d_view(ifc_doc, log_cb)
@@ -308,7 +401,8 @@ try:
                 except Exception:
                     pass
 
-    def convert_ifc_to_rfa(ifc_path, rft_template, output_folder, log_cb):
+    def convert_ifc_to_rfa(ifc_path, rft_template, output_folder, log_cb,
+                           exclure_profils=False, bilan=None):
         """
         Convertit un fichier IFC en RFA via OpenIFCDocument + SAT intermediaire.
         Retourne (True, rfa_path) ou (False, detail_erreur_complet).
@@ -316,7 +410,8 @@ try:
         name     = os.path.splitext(os.path.basename(ifc_path))[0]
         rfa_path = os.path.join(output_folder, name + u".rfa")
         try:
-            _strategy_via_sat(ifc_path, rft_template, rfa_path, log_cb)
+            _strategy_via_sat(ifc_path, rft_template, rfa_path, log_cb,
+                              exclure_profils, bilan)
             return True, rfa_path
         except Exception as ex:
             return False, u"{}\n\n{}".format(str(ex), traceback.format_exc())
@@ -369,7 +464,10 @@ try:
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <CheckBox x:Name="chk_profils" Grid.Row="3" Grid.Column="1"
+                      FontSize="11" Margin="0,5,0,2"/>
 
             <TextBlock x:Name="lbl_src" Grid.Row="0" Grid.Column="0"
                        FontSize="11" FontWeight="SemiBold"
@@ -523,6 +621,33 @@ try:
         if prefs.get("src_folder"):    txt_src.Text = prefs["src_folder"]
         if prefs.get("out_folder"):    txt_out.Text = prefs["out_folder"]
         if prefs.get("rft_template"):  txt_rft.Text = prefs["rft_template"]
+        else:
+            # Gabarit modele generique livre avec Revit (FR puis EN)
+            try:
+                dossier_rft = app.FamilyTemplatePath or u""
+            except Exception:
+                dossier_rft = u""
+            for _n in (u"Mod\u00e8le g\u00e9n\u00e9rique m\u00e9trique.rft",
+                       u"Metric Generic Model.rft",
+                       u"Generic Model.rft"):
+                _c = os.path.join(dossier_rft, _n)
+                if dossier_rft and os.path.isfile(_c):
+                    txt_rft.Text = _c
+                    break
+
+        chk_profils = win.FindName("chk_profils")
+        chk_profils.Content = (u"Exclure les profil\u00e9s (poutres, poteaux, "
+                               u"barres) : garder platines, raidisseurs et boulons")
+        chk_profils.ToolTip = (u"Pour les attaches IdeaConnection : les tron\u00e7ons "
+                               u"de profil\u00e9s autour du n\u0153ud sont d\u00e9j\u00e0 "
+                               u"dans la maquette.")
+        chk_profils.IsChecked = bool(prefs.get("exclure_profils", True))
+
+        def _on_profils(s, e):
+            prefs["exclure_profils"] = bool(chk_profils.IsChecked)
+            save_prefs(prefs)
+        chk_profils.Checked   += _on_profils
+        chk_profils.Unchecked += _on_profils
 
         def _refresh_dg():
             dg.ItemsSource = None
@@ -592,7 +717,7 @@ try:
             row = dg.SelectedItem
             if row is None:
                 return
-            if row.Statut == u"ERREUR" and row._error:
+            if row.Statut in (u"ERREUR", u"A VERIFIER") and row._error:
                 show_error_detail(row.Nom, row._error)
 
         def on_convert(s, e):
@@ -635,11 +760,29 @@ try:
                     lbl_prog.Text = u"[{}/{}]  {}  --  {}".format(_i + 1, _total, _row.Nom, msg)
                     do_events(dispatcher)
 
-                ok, result = convert_ifc_to_rfa(row._path, rft, out, _log)
+                bilan = {}
+                ok, result = convert_ifc_to_rfa(row._path, rft, out, _log,
+                                                bool(chk_profils.IsChecked), bilan)
 
                 if ok:
                     row.Statut = u"OK"
                     nb_ok += 1
+                    if chk_profils.IsChecked and bilan.get("profils_ifc"):
+                        nb_g = bilan.get("retires_guid", 0)
+                        nb_c = bilan.get("retires_cat", 0)
+                        detail = (u"Profiles dans l'IFC : {}\n"
+                                  u"Retires par IfcGUID : {}\n"
+                                  u"Retires par categorie (repli) : {}").format(
+                                      bilan["profils_ifc"], nb_g, nb_c)
+                        if nb_g + nb_c == 0:
+                            row.Statut = u"A VERIFIER"
+                            row._error = (u"Aucun profile n'a pu etre retire : "
+                                          u"la famille contient les troncons de "
+                                          u"poutres.\n\n" + detail)
+                        elif nb_c or nb_g < bilan["profils_ifc"]:
+                            row.Statut = u"A VERIFIER"
+                            row._error = (u"Retrait partiel ou par categorie : "
+                                          u"controler la famille.\n\n" + detail)
                 else:
                     row.Statut = u"ERREUR"
                     row._error = result
@@ -655,7 +798,11 @@ try:
             _update_btn()
 
             icon = MessageBoxImage.Information if nb_err == 0 else MessageBoxImage.Warning
+            nb_verif = sum(1 for r in selected if r.Statut == u"A VERIFIER")
             hint = u"\nDouble-cliquez sur une ligne ERREUR pour voir le detail." if nb_err > 0 else u""
+            if nb_verif:
+                hint += (u"\n{} famille(s) A VERIFIER : profiles pas tous retires "
+                         u"(double-clic sur la ligne).").format(nb_verif)
             MessageBox.Show(
                 u"Conversion terminee !\n\n{} famille(s) creee(s)\n{} erreur(s){}".format(
                     nb_ok, nb_err, hint),
