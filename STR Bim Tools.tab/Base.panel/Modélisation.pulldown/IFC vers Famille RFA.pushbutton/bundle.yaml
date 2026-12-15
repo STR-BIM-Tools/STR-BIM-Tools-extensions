@@ -1,5 +1,5 @@
 title: IFC vers Famille RFA
 tooltip: "Convertit des fichiers IFC en familles Revit, par lot."
 author: Tony VARIN
-version: 2.0.0
+version: 2.0.1
 min_revit_ver: 2024

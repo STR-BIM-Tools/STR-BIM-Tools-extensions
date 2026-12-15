@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -707,7 +707,7 @@ try:
     XAML = """<Window
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PLACEHOLDER" Width="980" Height="800" MinWidth="760" MinHeight="600"
+        Title="PLACEHOLDER" Width="1280" Height="720" MinWidth="900" MinHeight="520"
         WindowStartupLocation="CenterScreen" Background="White" ResizeMode="CanResize">
       <Grid>
         <Grid.RowDefinitions>
@@ -775,12 +775,16 @@ try:
         </Border>
 
         <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="320"/>
+            <ColumnDefinition Width="5"/>
+            <ColumnDefinition Width="*" MinWidth="260"/>
+          </Grid.ColumnDefinitions>
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="2*"/>
           </Grid.RowDefinitions>
-          <Border Grid.Row="0" Background="#F5F5F5" BorderBrush="#C0D0E0"
+          <Border Grid.Row="0" Grid.Column="0" Background="#F5F5F5" BorderBrush="#C0D0E0"
                   BorderThickness="0,0,0,1" Padding="8,5">
             <StackPanel Orientation="Horizontal">
               <Button x:Name="btn_all" Width="90" Height="22" FontSize="11"
@@ -793,7 +797,7 @@ try:
                          Foreground="#888888" Margin="16,0,0,0"/>
             </StackPanel>
           </Border>
-          <DataGrid x:Name="dg_main" Grid.Row="1"
+          <DataGrid x:Name="dg_main" Grid.Row="1" Grid.Column="0"
                     AutoGenerateColumns="False" IsReadOnly="False"
                     AlternatingRowBackground="#E8F0FA" RowBackground="White"
                     GridLinesVisibility="Horizontal" BorderThickness="0"
@@ -817,14 +821,18 @@ try:
                                   Width="130" IsReadOnly="True"/>
             </DataGrid.Columns>
           </DataGrid>
-          <Border Grid.Row="2" BorderBrush="#C0D0E0" BorderThickness="0,1,0,0">
+          <GridSplitter Grid.Row="0" Grid.Column="1" Grid.RowSpan="2" Width="5"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                        Background="#C0D0E0"/>
+          <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="2">
             <DockPanel>
-              <Border DockPanel.Dock="Top" Background="#F5F5F5" Padding="8,4">
+              <Border DockPanel.Dock="Top" Background="#F5F5F5" BorderBrush="#C0D0E0"
+                      BorderThickness="0,0,0,1" Padding="8,5">
                 <DockPanel>
                   <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                    <Button x:Name="btn_copier_journal" Height="20" Padding="8,0" FontSize="10"
+                    <Button x:Name="btn_copier_journal" Height="22" Padding="8,0" FontSize="11"
                             Background="#E0E0E0" BorderThickness="0" Margin="0,0,6,0"/>
-                    <Button x:Name="btn_vider_journal" Height="20" Padding="8,0" FontSize="10"
+                    <Button x:Name="btn_vider_journal" Height="22" Padding="8,0" FontSize="11"
                             Background="#E0E0E0" BorderThickness="0"/>
                   </StackPanel>
                   <TextBlock x:Name="lbl_journal" FontSize="11" FontWeight="SemiBold"
@@ -883,7 +891,7 @@ try:
         win.FindName("lbl_src").Text     = u"Dossier IFC :"
         win.FindName("lbl_out").Text     = u"Dossier sortie :"
         win.FindName("lbl_rft").Text     = u"Gabarit (.rft) :"
-        win.FindName("lbl_hint").Text    = u"Double-clic sur une ligne pour voir son journal"
+        win.FindName("lbl_hint").Text    = u"Double-clic : journal du fichier"
         txt_journal = win.FindName("txt_journal")
         win.FindName("lbl_journal").Text = u"Journal"
         win.FindName("btn_copier_journal").Content = u"Copier"
