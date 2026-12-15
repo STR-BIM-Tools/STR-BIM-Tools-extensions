@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.1.0"
+SCRIPT_VERSION = "2.2.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -23,6 +23,10 @@ TOOL_NAME      = "IFC vers Famille RFA"
 #     2.1.0 : option "Fusionner les solides par element" (un groupe de
 #     boulons, une soudure, un tube = un seul solide). Union booleenne ; une
 #     piece dont l'union echoue reste un solide separe, rien n'est perdu.
+#
+#     2.2.0 : coupes IfcBooleanResult DIFFERENCE entre volumes a facettes
+#     (extremite d'un tube RRW coupee par sa coiffe), soustraites comme les
+#     trous mais sans allongement.
 #
 #  2. Repli, si l'IFC contient autre chose que des facettes (extrusions,
 #     booleens...) : app.OpenIFCDocument(ifc) -> export SAT -> import SAT
@@ -398,9 +402,12 @@ try:
                 # Percage des trous
                 nb_trous = 0
                 trous_rates = 0
-                for ouv in pr["ouvertures"]:
-                    outil = _solide_ou_none(
-                        str_ifc_geom.allonger(ouv, ALLONGE_TROU)["faces"])
+                # trous de boulons (allonges) puis coupes (telles quelles)
+                a_soustraire = [str_ifc_geom.allonger(o, ALLONGE_TROU)
+                                for o in pr["ouvertures"]]
+                a_soustraire += list(pr.get("decoupes") or [])
+                for ouv in a_soustraire:
+                    outil = _solide_ou_none(ouv["faces"])
                     if outil is None:
                         trous_rates += 1
                         continue
@@ -408,17 +415,35 @@ try:
                     echec = False
                     for idx in range(len(solides)):
                         avant = solides[idx].Volume
+                        res = None
+                        rate = False
                         try:
                             res = BooleanOperationsUtils.ExecuteBooleanOperation(
                                 solides[idx], outil,
                                 BooleanOperationsType.Difference)
                         except Exception:
-                            echec = True
+                            rate = True
+                        if res is not None and res.Volume > 1e-9:
+                            if res.Volume < avant - 1e-9:
+                                solides[idx] = res
+                                perce = True
                             continue
-                        if res is not None and res.Volume > 1e-9 and \
-                                res.Volume < avant - 1e-9:
-                            solides[idx] = res
-                            perce = True
+                        # Resultat vide ou refuse : la piece est-elle
+                        # entierement dans l'outil ? Alors elle disparait.
+                        try:
+                            commun = BooleanOperationsUtils.ExecuteBooleanOperation(
+                                solides[idx], outil,
+                                BooleanOperationsType.Intersect)
+                            if commun is not None and \
+                                    commun.Volume >= avant * 0.999:
+                                solides[idx] = None
+                                perce = True
+                                continue
+                        except Exception:
+                            pass
+                        if rate:
+                            echec = True
+                    solides = [x for x in solides if x is not None]
                     if perce:
                         nb_trous += 1
                     elif echec:
@@ -448,15 +473,15 @@ try:
                 ligne = u"   {} : {} solide(s)".format(etiquette, nb_crees)
                 if fusionner and nb_pieces > 1:
                     ligne += u" (fusion de {} pieces)".format(nb_pieces)
-                if pr["ouvertures"]:
-                    ligne += u", {}/{} trou(s) perce(s)".format(
-                        nb_trous, len(pr["ouvertures"]))
+                if a_soustraire:
+                    ligne += u", {}/{} trou(s) ou coupe(s) applique(s)".format(
+                        nb_trous, len(a_soustraire))
                 if rates:
                     ligne += u", {} volume(s) NON converti(s)".format(rates)
                     avert.append(u"{} : {} volume(s) non converti(s)".format(
                         etiquette, rates))
                 if trous_rates:
-                    avert.append(u"{} : {} trou(s) non perce(s)".format(
+                    avert.append(u"{} : {} trou(s) ou coupe(s) non applique(s)".format(
                         etiquette, trous_rates))
                 log_cb(ligne)
             if nb_total == 0:

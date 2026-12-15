@@ -17,6 +17,9 @@
 #   IfcFacetedBrep, IfcFacetedBrepWithVoids (coque exterieure),
 #   IfcShellBasedSurfaceModel, IfcFaceBasedSurfaceModel,
 #   IfcMappedItem (+ IfcCartesianTransformationOperator3D),
+#   IfcBooleanResult / IfcBooleanClippingResult DIFFERENCE ou UNION entre
+#   volumes a facettes (coupe d'extremite d'un tube : le second operande est
+#   rendu comme "decoupe", a soustraire par l'appelant),
 #   IfcLocalPlacement / IfcAxis2Placement3D, IfcRelVoidsElement.
 #
 # Ne depend NI de l'API Revit NI de WPF. IronPython 2.7 et Python 3.
@@ -124,6 +127,7 @@ class Modele(object):
         self._args = {}
         self._placements = {}
         self._points = {}
+        self._decoupes = []     # coques a soustraire du produit en cours
         dans_donnees = False
         for instr, _l in str_ifc_analyse._instructions(
                 str_ifc_analyse._lignes(chemin)):
@@ -293,6 +297,16 @@ class Modele(object):
         if classe in ("IFCSHELLBASEDSURFACEMODEL", "IFCFACEBASEDSURFACEMODEL"):
             refs = a[0] if isinstance(a[0], list) else [a[0]]
             return [self._faces_de(r, matrice) for r in refs]
+        if classe in ("IFCBOOLEANRESULT", "IFCBOOLEANCLIPPINGRESULT"):
+            operateur = (a[0] or u"").strip(u".").upper()
+            if operateur not in ("DIFFERENCE", "UNION"):
+                raise NonSupporte(classe + u" " + operateur)
+            premier = self.coques_item(a[1], matrice)
+            second = self.coques_item(a[2], matrice)
+            if operateur == "UNION":
+                return premier + second
+            self._decoupes.extend(second)
+            return premier
         if classe == "IFCMAPPEDITEM":
             source = self.args(a[0])           # IfcRepresentationMap
             origine = self.axe2(self._ref(_arg(source, 0)))
@@ -313,6 +327,22 @@ class Modele(object):
 
     def coques_produit(self, ident):
         """Produit -> coques dans le repere du projet, en metres."""
+        return self.coques_et_decoupes(ident)[0]
+
+    def coques_et_decoupes(self, ident):
+        """Produit -> (coques, coques a soustraire), en metres."""
+        self._decoupes = []
+        coques = self._coques_produit(ident)
+        decoupes = self._decoupes
+        self._decoupes = []
+        f = self.facteur
+        if f != 1.0:
+            decoupes = [[[[(p[0] * f, p[1] * f, p[2] * f) for p in boucle]
+                          for boucle in face] for face in coque]
+                        for coque in decoupes]
+        return coques, decoupes
+
+    def _coques_produit(self, ident):
         a = self.args(ident)
         ref_rep = self._ref(_arg(a, 6))
         if not ref_rep:
@@ -584,10 +614,12 @@ def extraire(chemin, exclure=()):
 
     Retourne {
       "facteur_metre": float,
-      "produits": [{"guid", "classe", "nom", "type", "volumes", "ouvertures"}],
+      "produits": [{"guid", "classe", "nom", "type", "volumes", "ouvertures",
+                    "decoupes"}],
       "exclus":   [(classe, nom, guid)]   # classes de `exclure`
     }
-    "volumes" et "ouvertures" sont des listes issues de preparer(), en metres.
+    "volumes", "ouvertures" (IfcRelVoidsElement) et "decoupes" (second
+    operande d'un IfcBooleanResult DIFFERENCE) sortent de preparer(), en metres.
 
     Leve NonSupporte si un produit retenu, ou une de ses ouvertures, a une
     geometrie que ce module ne lit pas (extrusion, booleen, courbes...).
@@ -629,7 +661,9 @@ def extraire(chemin, exclure=()):
             exclus.append((classe, nom, guid))
             continue
         try:
-            volumes = preparer(m.coques_produit(ident))
+            coques, a_soustraire = m.coques_et_decoupes(ident)
+            volumes = preparer(coques)
+            decoupes = preparer(a_soustraire)
             ouvertures = []
             for ouv in vides.get(ident, []):
                 ouvertures.extend(preparer(m.coques_produit(ouv)))
@@ -640,7 +674,7 @@ def extraire(chemin, exclure=()):
             continue
         produits.append({"guid": guid, "classe": classe, "nom": nom,
                          "type": type_objet, "volumes": volumes,
-                         "ouvertures": ouvertures})
+                         "ouvertures": ouvertures, "decoupes": decoupes})
     return {"facteur_metre": m.facteur, "produits": produits, "exclus": exclus}
 
 
