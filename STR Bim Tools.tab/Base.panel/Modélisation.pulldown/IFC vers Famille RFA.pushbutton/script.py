@@ -2,13 +2,27 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.5.0"
+SCRIPT_VERSION = "2.0.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
 #
-# Conversion : app.OpenIFCDocument(ifc) -> export SAT -> import SAT
-# dans une famille vierge (.rft) -> sauvegarde .rfa
+# DEUX VOIES DE CONVERSION
+#
+#  1. Lecture directe (2.0.0, essayee en premier) : lib/str_ifc_geom.py lit
+#     les IfcFacetedBrep dans le texte de l'IFC, reoriente les faces, separe
+#     les volumes ; chaque volume devient un solide par TessellatedShapeBuilder
+#     puis un FreeFormElement dans la famille. Les trous de boulons
+#     (IfcRelVoidsElement) sont perces par operation booleenne. Les profiles
+#     sont ecartes par leur classe IFC, sans ambiguite.
+#     Raison : pour les attaches IdeaConnection, l'importeur IFC de Revit
+#     produit des elements que l'export SAT ne sort pas (SAT vide, "Le modele
+#     importe est vide"), parce que les faces du fichier ne sont pas orientees
+#     de facon coherente.
+#
+#  2. Repli, si l'IFC contient autre chose que des facettes (extrusions,
+#     booleens...) : app.OpenIFCDocument(ifc) -> export SAT -> import SAT
+#     dans une famille vierge (.rft) -> sauvegarde .rfa
 #
 # Double-clic sur une ligne ERREUR affiche le detail complet.
 #
@@ -60,7 +74,7 @@ try:
     from System.Windows.Threading import DispatcherPriority
     from Microsoft.Win32 import OpenFileDialog
     from System.Windows.Forms import FolderBrowserDialog, DialogResult as WFDialogResult
-    from System.Collections.Generic import List
+    from System.Collections.Generic import List, IList
 
     from Autodesk.Revit.DB import (
         FilteredElementCollector, Transaction, ElementId,
@@ -68,10 +82,18 @@ try:
         View, View3D, ViewType, ViewFamilyType, ViewFamily,
         ImportPlacement, Options, ViewDetailLevel,
         Solid, GeometryInstance, FreeFormElement, SolidUtils,
-        BuiltInParameter, BuiltInCategory, CategoryType,
+        BuiltInParameter, BuiltInCategory, CategoryType, XYZ,
+        TessellatedShapeBuilder, TessellatedFace,
+        TessellatedShapeBuilderTarget, TessellatedShapeBuilderFallback,
+        BooleanOperationsUtils, BooleanOperationsType,
         IFailuresPreprocessor, FailureProcessingResult, FailureSeverity
     )
     import str_ifc_analyse
+    import str_ifc_geom
+
+    PIED_PAR_METRE = 1.0 / 0.3048
+    # Allongement des trous a chaque bout avant percage (m)
+    ALLONGE_TROU = 0.001
 
     # Categories de repli quand l'IfcGUID n'est pas lisible
     _CATS_PROFILS = set()
@@ -229,6 +251,141 @@ try:
         save_opts.OverwriteExistingFile = True
         fam_doc.SaveAs(rfa_path, save_opts)
         fam_doc.Close(False)
+
+    # -- Conversion directe : facettes IFC -> solides -> famille --------------
+    def _solide_facettes(faces):
+        """Faces (listes de boucles de points en metres) -> Solid ou None."""
+        k = PIED_PAR_METRE
+        constructeur = TessellatedShapeBuilder()
+        constructeur.OpenConnectedFaceSet(True)
+        for face in faces:
+            boucles = List[IList[XYZ]]()
+            for boucle in face:
+                pts = List[XYZ]()
+                for pt in boucle:
+                    pts.Add(XYZ(pt[0] * k, pt[1] * k, pt[2] * k))
+                boucles.Add(pts)
+            tf = TessellatedFace(boucles, ElementId.InvalidElementId)
+            if constructeur.DoesFaceHaveEnoughLoopsAndVertices(tf):
+                constructeur.AddFace(tf)
+        constructeur.CloseConnectedFaceSet()
+        constructeur.Target = TessellatedShapeBuilderTarget.Solid
+        constructeur.Fallback = TessellatedShapeBuilderFallback.Abort
+        constructeur.Build()
+        resultat = constructeur.GetBuildResult()
+        for objet in resultat.GetGeometricalObjects():
+            if isinstance(objet, Solid) and objet.Volume > 1e-9:
+                return objet
+        return None
+
+    def _solide_ou_none(faces):
+        try:
+            return _solide_facettes(faces)
+        except Exception:
+            return None
+
+    def _strategie_directe(ifc_path, rft_template, rfa_path, log_cb,
+                           exclure_profils, bilan):
+        """
+        Leve str_ifc_geom.NonSupporte AVANT de creer quoi que ce soit si
+        l'IFC n'est pas fait de facettes : l'appelant se replie sur le SAT.
+        """
+        log_cb(u"Lecture directe de la geometrie IFC...")
+        exclure = str_ifc_analyse.CLASSES_PROFILS if exclure_profils else ()
+        donnees = str_ifc_geom.extraire(ifc_path, exclure)
+        produits = donnees["produits"]
+        if not produits:
+            raise str_ifc_geom.NonSupporte(u"aucun element a facettes")
+        for classe, nom, _guid in donnees["exclus"]:
+            log_cb(u"   exclu (profile) : {} | {}".format(classe, nom))
+        bilan["profils_ifc"] = len(donnees["exclus"])
+        bilan["retires_guid"] = len(donnees["exclus"])
+        avert = bilan.setdefault("avertissements", [])
+
+        fam_doc, _plan = _open_family(rft_template, log_cb)
+        t = Transaction(fam_doc, u"STR - Geometrie IFC")
+        t.Start()
+        avaleur = _Avaleur()
+        try:
+            fho = t.GetFailureHandlingOptions()
+            fho.SetFailuresPreprocessor(avaleur)
+            t.SetFailureHandlingOptions(fho)
+        except Exception:
+            pass
+        nb_total = 0
+        try:
+            for i, pr in enumerate(produits):
+                etiquette = u"{} | {} | {}".format(pr["classe"], pr["nom"],
+                                                   pr["type"])
+                solides = []
+                rates = 0
+                for vol in pr["volumes"]:
+                    sol = _solide_ou_none(vol["faces"])
+                    if sol is None:
+                        rates += 1
+                    else:
+                        solides.append(sol)
+                # Percage des trous
+                nb_trous = 0
+                trous_rates = 0
+                for ouv in pr["ouvertures"]:
+                    outil = _solide_ou_none(
+                        str_ifc_geom.allonger(ouv, ALLONGE_TROU)["faces"])
+                    if outil is None:
+                        trous_rates += 1
+                        continue
+                    perce = False
+                    echec = False
+                    for idx in range(len(solides)):
+                        avant = solides[idx].Volume
+                        try:
+                            res = BooleanOperationsUtils.ExecuteBooleanOperation(
+                                solides[idx], outil,
+                                BooleanOperationsType.Difference)
+                        except Exception:
+                            echec = True
+                            continue
+                        if res is not None and res.Volume > 1e-9 and \
+                                res.Volume < avant - 1e-9:
+                            solides[idx] = res
+                            perce = True
+                    if perce:
+                        nb_trous += 1
+                    elif echec:
+                        trous_rates += 1
+                nb_crees = 0
+                for sol in solides:
+                    try:
+                        FreeFormElement.Create(fam_doc, sol)
+                        nb_crees += 1
+                    except Exception:
+                        rates += 1
+                nb_total += nb_crees
+                ligne = u"   {} : {} solide(s)".format(etiquette, nb_crees)
+                if pr["ouvertures"]:
+                    ligne += u", {}/{} trou(s) perce(s)".format(
+                        nb_trous, len(pr["ouvertures"]))
+                if rates:
+                    ligne += u", {} volume(s) NON converti(s)".format(rates)
+                    avert.append(u"{} : {} volume(s) non converti(s)".format(
+                        etiquette, rates))
+                if trous_rates:
+                    avert.append(u"{} : {} trou(s) non perce(s)".format(
+                        etiquette, trous_rates))
+                log_cb(ligne)
+            if nb_total == 0:
+                raise Exception(u"Aucun solide n'a pu etre construit a partir "
+                                u"des facettes de l'IFC.")
+            t.Commit()
+        except Exception:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+            fam_doc.Close(False)
+            raise
+        for m in avaleur.messages:
+            log_cb(u"Revit : " + m)
+        log_cb(u"{} solide(s) natif(s) cree(s)".format(nb_total))
+        _save_rfa(fam_doc, rfa_path, log_cb)
 
     # -- Conversion : IFC -> projet Revit -> SAT -> famille ------------------
     def _id_int(eid):
@@ -503,14 +660,27 @@ try:
     def convert_ifc_to_rfa(ifc_path, rft_template, output_folder, log_cb,
                            exclure_profils=False, bilan=None):
         """
-        Convertit un fichier IFC en RFA via OpenIFCDocument + SAT intermediaire.
+        Convertit un fichier IFC en RFA : lecture directe des facettes, sinon
+        OpenIFCDocument + SAT intermediaire.
         Retourne (True, rfa_path) ou (False, detail_erreur_complet).
         """
         name     = os.path.splitext(os.path.basename(ifc_path))[0]
         rfa_path = os.path.join(output_folder, name + u".rfa")
+        if bilan is None:
+            bilan = {}
         try:
+            try:
+                _strategie_directe(ifc_path, rft_template, rfa_path, log_cb,
+                                   exclure_profils, bilan)
+                bilan["voie"] = u"directe"
+                return True, rfa_path
+            except str_ifc_geom.NonSupporte as ex_ns:
+                log_cb(u"Lecture directe impossible ({}) : passage par "
+                       u"l'import Revit + SAT.".format(ex_ns))
+                bilan.clear()
             _strategy_via_sat(ifc_path, rft_template, rfa_path, log_cb,
                               exclure_profils, bilan)
+            bilan["voie"] = u"SAT"
             return True, rfa_path
         except Exception as ex:
             return False, u"{}\n\n{}".format(str(ex), traceback.format_exc())
@@ -938,6 +1108,12 @@ try:
                             row.Statut = u"A VERIFIER"
                             row._error = (u"Retrait partiel ou par categorie : "
                                           u"controler la famille.\n\n" + detail)
+                    if bilan.get("avertissements"):
+                        row.Statut = u"A VERIFIER"
+                        row._error = (u"Elements incomplets dans la famille :\n  "
+                                      + u"\n  ".join(bilan["avertissements"]))
+                        for _a in bilan["avertissements"]:
+                            _journal(u"A VERIFIER : " + _a)
                 else:
                     row.Statut = u"ERREUR"
                     row._error = result
