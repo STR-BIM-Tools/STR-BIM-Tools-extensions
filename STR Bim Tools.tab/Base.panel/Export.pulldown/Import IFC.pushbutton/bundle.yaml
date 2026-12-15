@@ -1,0 +1,5 @@
+title: Import IFC
+tooltip: "Lie ou convertit des IFC par lot : analyse avant import (schéma, géoréférencement LV95, étages, contenu), position, cache local, sous-projet, épinglage, vue 3D cadrée et rapport des catégories obtenues."
+author: Tony VARIN
+version: 1.0.0
+min_revit_ver: 2024

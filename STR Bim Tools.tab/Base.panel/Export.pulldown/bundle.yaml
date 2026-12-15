@@ -1,2 +1,10 @@
-title: Export
-tooltip: "Exports PDF, DWG, IFC et Excel."
+title: Import / Export
+tooltip: "Import IFC, exports PDF, DWG, IFC et Excel."
+
+layout:
+  - Import IFC
+  - ----
+  - Export IFC
+  - Export PDF-DWG Vue Active
+  - Export PDF-DWG multiple
+  - Export Nomenclatures Excel
