@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.4.0"
+SCRIPT_VERSION = "1.5.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -20,6 +20,12 @@ TOOL_NAME      = "IFC vers Famille RFA"
 # l'IfcGUID des elements importes, repli par categorie (ossature, poteaux).
 # Le statut "A VERIFIER" signale un fichier ou des profiles sont restes.
 #
+# 1.5.0 : journal dans la fenetre (inventaire apres ouverture IFC, apres
+# retrait des profiles, contenu de la vue 3D exportee, taille du SAT, solides
+# importes). Vue 3D neuve a chaque conversion. Les avertissements Revit de
+# l'import SAT ("Le modele importe est vide") ne bloquent plus le lot : ils
+# sont recopies dans le journal et un SAT vide devient une erreur explicite.
+#
 
 import clr, traceback
 clr.AddReference("RevitAPI")
@@ -34,7 +40,7 @@ def _show_fatal(title, ex):
     td.Show()
 
 try:
-    import os, io, json, tempfile
+    import os, io, json, tempfile, time
     clr.AddReference("PresentationFramework")
     clr.AddReference("PresentationCore")
     clr.AddReference("WindowsBase")
@@ -62,7 +68,8 @@ try:
         View, View3D, ViewType, ViewFamilyType, ViewFamily,
         ImportPlacement, Options, ViewDetailLevel,
         Solid, GeometryInstance, FreeFormElement, SolidUtils,
-        BuiltInParameter, BuiltInCategory
+        BuiltInParameter, BuiltInCategory, CategoryType,
+        IFailuresPreprocessor, FailureProcessingResult, FailureSeverity
     )
     import str_ifc_analyse
 
@@ -111,8 +118,8 @@ try:
         return None
 
     def show_error_detail(name, detail):
-        td = TaskDialog(u"Detail erreur : " + name)
-        td.MainContent     = u"La conversion de ce fichier a echoue."
+        td = TaskDialog(u"Detail : " + name)
+        td.MainContent     = u"Erreur et journal de la conversion de ce fichier."
         td.ExpandedContent = detail
         td.CommonButtons   = TaskDialogCommonButtons.Close
         td.Show()
@@ -148,11 +155,12 @@ try:
                 pass
         return None
 
-    def _get_or_create_3d_view(a_doc, log_cb):
+    def _get_or_create_3d_view(a_doc, log_cb, neuve=False):
         """Retourne une vue 3D existante, ou en cree une (les docs issus
         de OpenIFCDocument n'ont souvent aucune vue 3D)."""
-        v = _get_first_3d_view(a_doc)
+        v = None if neuve else _get_first_3d_view(a_doc)
         if v is not None:
+            log_cb(u"Vue 3D existante : " + v.Name)
             return v
         log_cb(u"Creation vue 3D...")
         vft_3d = None
@@ -245,6 +253,51 @@ try:
         except Exception:
             return None
 
+    class _Avaleur(IFailuresPreprocessor):
+        """Efface les avertissements (pas de boite modale) et les garde."""
+
+        def __init__(self):
+            self.messages = []
+
+        def PreprocessFailures(self, accesseur):
+            try:
+                for msg in list(accesseur.GetFailureMessages()):
+                    try:
+                        self.messages.append(msg.GetDescriptionText())
+                    except Exception:
+                        pass
+                    if msg.GetSeverity() == FailureSeverity.Warning:
+                        accesseur.DeleteWarning(msg)
+            except Exception:
+                pass
+            return FailureProcessingResult.Continue
+
+    def _inventaire(a_doc, log_cb, titre, vue=None):
+        """Journalise les elements modele par categorie. Retourne le total."""
+        bip = getattr(BuiltInParameter, "IFC_GUID", None)
+        if vue is not None:
+            col = FilteredElementCollector(a_doc, vue.Id)
+        else:
+            col = FilteredElementCollector(a_doc)
+        comptes = {}
+        nb_guid = 0
+        for el in col.WhereElementIsNotElementType():
+            try:
+                cat = el.Category
+                if cat is None or cat.CategoryType != CategoryType.Model:
+                    continue
+                comptes[cat.Name] = comptes.get(cat.Name, 0) + 1
+                if _ifc_guid(el, bip):
+                    nb_guid += 1
+            except Exception:
+                continue
+        total = sum(comptes.values())
+        log_cb(u"{} : {} element(s) modele, dont {} avec IfcGUID".format(
+            titre, total, nb_guid))
+        for nom, nb in sorted(comptes.items(), key=lambda x: -x[1]):
+            log_cb(u"      {:>5}  {}".format(nb, nom))
+        return total
+
     def _retirer_profils(ifc_doc, ifc_path, log_cb, bilan):
         """
         Supprime du document IFC ouvert les poutres / poteaux / barres.
@@ -275,6 +328,17 @@ try:
         # Le repli par categorie ne sert que si aucun GUID n'a ete retrouve :
         # sinon on risquerait de retirer une platine classee en ossature.
         cibles = par_guid if par_guid else par_cat
+        log_cb(u"Profiles reperes : {} par IfcGUID, {} par categorie{}".format(
+            len(par_guid), len(par_cat),
+            u" (repli utilise)" if not par_guid and par_cat else u""))
+        for i in cibles:
+            try:
+                el = ifc_doc.GetElement(i)
+                log_cb(u"   suppression : {} | {} | id {}".format(
+                    el.Category.Name if el.Category else u"-",
+                    el.Name, _id_int(i)))
+            except Exception:
+                pass
         if not cibles:
             return
         ids = List[ElementId]()
@@ -309,13 +373,21 @@ try:
         ifc_doc = app.OpenIFCDocument(ifc_path)
 
         try:
+            _inventaire(ifc_doc, log_cb, u"Document IFC ouvert")
             if exclure_profils:
                 _retirer_profils(ifc_doc, ifc_path, log_cb,
                                  bilan if bilan is not None else {})
+                _inventaire(ifc_doc, log_cb, u"Apres retrait des profiles")
 
-            # Export SAT depuis la vue 3D
+            # Export SAT depuis une vue 3D neuve (visibilite par defaut)
             log_cb(u"Export geometrie SAT...")
-            view3d = _get_or_create_3d_view(ifc_doc, log_cb)
+            view3d = _get_or_create_3d_view(ifc_doc, log_cb, neuve=True)
+            nb_vue = _inventaire(ifc_doc, log_cb,
+                                 u"Visible dans la vue 3D exportee", view3d)
+            if nb_vue == 0:
+                raise Exception(u"Aucun element visible dans la vue 3D du "
+                                u"document IFC : rien a exporter (voir le "
+                                u"journal).")
 
             view_ids = List[ElementId]()
             view_ids.Add(view3d.Id)
@@ -326,6 +398,7 @@ try:
 
             if not exported:
                 raise Exception(u"Document.Export() a retourne False.")
+            log_cb(u"Export SAT : termine")
 
             # Revit peut ou non ajouter l'extension .sat
             if not os.path.isfile(sat_path):
@@ -341,6 +414,12 @@ try:
                     else:
                         raise Exception(u"Fichier SAT introuvable apres export dans : " + tmp_dir)
 
+            try:
+                log_cb(u"Fichier SAT : {} ({:.1f} Ko)".format(
+                    sat_path, os.path.getsize(sat_path) / 1024.0))
+            except Exception:
+                pass
+
             # Import SAT dans famille puis eclatement en FreeFormElements
             fam_doc, plan_view = _open_family(rft_template, log_cb)
             sat_imp_opts           = SATImportOptions()
@@ -348,8 +427,17 @@ try:
             log_cb(u"Import SAT dans famille...")
             t = Transaction(fam_doc, u"STR - Import geometrie IFC")
             t.Start()
+            avaleur = _Avaleur()
+            try:
+                fho = t.GetFailureHandlingOptions()
+                fho.SetFailuresPreprocessor(avaleur)
+                t.SetFailureHandlingOptions(fho)
+            except Exception:
+                pass
             try:
                 imp_id = fam_doc.Import(sat_path, sat_imp_opts, plan_view)
+                log_cb(u"Import SAT : id {}".format(
+                    _id_int(imp_id) if imp_id is not None else u"aucun"))
 
                 # Eclatement : un FreeFormElement natif par solide
                 log_cb(u"Eclatement en solides natifs...")
@@ -359,6 +447,12 @@ try:
                     g_opts             = Options()
                     g_opts.DetailLevel = ViewDetailLevel.Fine
                     solids = _collect_solids(imp_el.get_Geometry(g_opts))
+                    log_cb(u"Solides lus dans l'import SAT : {}".format(len(solids)))
+                    if not solids:
+                        raise Exception(u"L'import SAT ne contient aucun solide "
+                                        u"(modele importe vide).")
+                else:
+                    raise Exception(u"Import SAT sans element : modele importe vide.")
                     for idx, solid in enumerate(solids):
                         try:
                             FreeFormElement.Create(fam_doc, solid)
@@ -375,8 +469,13 @@ try:
                 log_cb(u"{} solide(s) natif(s) cree(s)".format(nb_ff))
 
                 t.Commit()
+                for m in avaleur.messages:
+                    log_cb(u"Revit : " + m)
             except Exception:
-                t.RollBack()
+                for m in avaleur.messages:
+                    log_cb(u"Revit : " + m)
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
                 fam_doc.Close(False)
                 raise
             _save_rfa(fam_doc, rfa_path, log_cb)
@@ -427,6 +526,7 @@ try:
             self.Statut     = u"En attente"
             self._path      = ifc_path
             self._error     = u""  # detail complet en cas d'erreur
+            self._journal   = []
 
         def toggle(self):
             self.IsSelected = not self.IsSelected
@@ -437,7 +537,7 @@ try:
     XAML = """<Window
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PLACEHOLDER" Width="900" Height="620" MinWidth="720" MinHeight="480"
+        Title="PLACEHOLDER" Width="980" Height="800" MinWidth="760" MinHeight="600"
         WindowStartupLocation="CenterScreen" Background="White" ResizeMode="CanResize">
       <Grid>
         <Grid.RowDefinitions>
@@ -508,6 +608,7 @@ try:
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="2*"/>
           </Grid.RowDefinitions>
           <Border Grid.Row="0" Background="#F5F5F5" BorderBrush="#C0D0E0"
                   BorderThickness="0,0,0,1" Padding="8,5">
@@ -546,6 +647,27 @@ try:
                                   Width="130" IsReadOnly="True"/>
             </DataGrid.Columns>
           </DataGrid>
+          <Border Grid.Row="2" BorderBrush="#C0D0E0" BorderThickness="0,1,0,0">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Background="#F5F5F5" Padding="8,4">
+                <DockPanel>
+                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button x:Name="btn_copier_journal" Height="20" Padding="8,0" FontSize="10"
+                            Background="#E0E0E0" BorderThickness="0" Margin="0,0,6,0"/>
+                    <Button x:Name="btn_vider_journal" Height="20" Padding="8,0" FontSize="10"
+                            Background="#E0E0E0" BorderThickness="0"/>
+                  </StackPanel>
+                  <TextBlock x:Name="lbl_journal" FontSize="11" FontWeight="SemiBold"
+                             Foreground="#2F6496" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Border>
+              <TextBox x:Name="txt_journal" IsReadOnly="True" FontFamily="Consolas"
+                       FontSize="11" TextWrapping="NoWrap" BorderThickness="0"
+                       Background="#FAFCFF" Padding="6,4"
+                       VerticalScrollBarVisibility="Auto"
+                       HorizontalScrollBarVisibility="Auto"/>
+            </DockPanel>
+          </Border>
         </Grid>
 
         <Border Grid.Row="3" Background="#F0F6FF" BorderBrush="#C0D0E0"
@@ -591,7 +713,30 @@ try:
         win.FindName("lbl_src").Text     = u"Dossier IFC :"
         win.FindName("lbl_out").Text     = u"Dossier sortie :"
         win.FindName("lbl_rft").Text     = u"Gabarit (.rft) :"
-        win.FindName("lbl_hint").Text    = u"Double-clic sur ERREUR pour voir le detail"
+        win.FindName("lbl_hint").Text    = u"Double-clic sur une ligne pour voir son journal"
+        txt_journal = win.FindName("txt_journal")
+        win.FindName("lbl_journal").Text = u"Journal"
+        win.FindName("btn_copier_journal").Content = u"Copier"
+        win.FindName("btn_vider_journal").Content = u"Vider"
+
+        def _journal(msg):
+            ligne = u"[{}] {}\n".format(time.strftime("%H:%M:%S"), msg)
+            txt_journal.AppendText(ligne)
+            txt_journal.ScrollToEnd()
+
+        def _copier_journal(s, e):
+            try:
+                SW.Clipboard.SetText(txt_journal.Text or u" ")
+            except Exception:
+                pass
+
+        def _vider_journal(s, e):
+            txt_journal.Clear()
+
+        win.FindName("btn_copier_journal").Click += _copier_journal
+        win.FindName("btn_vider_journal").Click += _vider_journal
+        _journal(u"{} v{} | Revit {}".format(TOOL_NAME, SCRIPT_VERSION,
+                                             app.VersionNumber))
         win.FindName("btn_src").Content  = u"Parcourir..."
         win.FindName("btn_out").Content  = u"Parcourir..."
         win.FindName("btn_rft").Content  = u"Parcourir..."
@@ -717,8 +862,13 @@ try:
             row = dg.SelectedItem
             if row is None:
                 return
-            if row.Statut in (u"ERREUR", u"A VERIFIER") and row._error:
-                show_error_detail(row.Nom, row._error)
+            detail = u""
+            if row._error:
+                detail += row._error + u"\n\n"
+            if row._journal:
+                detail += u"JOURNAL\n" + u"\n".join(row._journal)
+            if detail:
+                show_error_detail(row.Nom, detail)
 
         def on_convert(s, e):
             selected = [r for r in rows if r.IsSelected]
@@ -753,11 +903,15 @@ try:
                 lbl_prog.Text = u"[{}/{}]  {}".format(i + 1, total, row.Nom)
                 row.Statut    = u"En cours..."
                 row._error    = u""
+                row._journal  = []
+                _journal(u"===== [{}/{}] {} =====".format(i + 1, total, row._path))
                 _refresh_dg()
                 do_events(dispatcher)
 
                 def _log(msg, _row=row, _i=i, _total=total):
                     lbl_prog.Text = u"[{}/{}]  {}  --  {}".format(_i + 1, _total, _row.Nom, msg)
+                    _row._journal.append(msg)
+                    _journal(msg)
                     do_events(dispatcher)
 
                 bilan = {}
@@ -767,6 +921,7 @@ try:
                 if ok:
                     row.Statut = u"OK"
                     nb_ok += 1
+                    _journal(u"OK -> " + result)
                     if chk_profils.IsChecked and bilan.get("profils_ifc"):
                         nb_g = bilan.get("retires_guid", 0)
                         nb_c = bilan.get("retires_cat", 0)
@@ -787,6 +942,7 @@ try:
                     row.Statut = u"ERREUR"
                     row._error = result
                     nb_err += 1
+                    _journal(u"ERREUR : " + result.split(u"\n")[0])
                     lbl_prog.Text = u"Erreur sur {} (double-clic pour details)".format(row.Nom)
 
                 _refresh_dg()
