@@ -19,6 +19,7 @@
 
 import io
 import os
+import re
 import time
 import zipfile
 
@@ -348,11 +349,17 @@ def _lignes(chemin):
     return _lignes_python(chemin)
 
 
+_COMMENTAIRE = re.compile(r"/\*.*?\*/")
+
+
 def _instructions(lignes):
     """Regroupe les lignes en instructions STEP terminees par ';'."""
     tampon = []
     for ligne in lignes:
         s = ligne.strip()
+        if u"/*" in s:
+            # commentaires STEP, ex. FILE_NAME(/*name*/'x.ifc',...)
+            s = _COMMENTAIRE.sub(u"", s).strip()
         if not s:
             continue
         if not tampon and s.endswith(u";") and s.count(u"'") % 2 == 0:

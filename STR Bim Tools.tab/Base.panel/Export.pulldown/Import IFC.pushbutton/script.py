@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "Import IFC"
 # =============================================================================
@@ -298,7 +298,9 @@ try:
     def generer_cache(chemin, cache, reglages, journal):
         opts = options_import(reglages, "Link", cache, journal)
         t0 = time.time()
+        journal.append(u"Etape : ouverture de l'IFC (OpenIFCDocument, Link)")
         d = ouvrir_ifc(chemin, opts)
+        journal.append(u"Etape : enregistrement du cache")
         try:
             enregistrer_sous(d, cache, journal)
         finally:
@@ -423,6 +425,7 @@ try:
     def creer_lien(chemin, cache, reglages, journal):
         """Type + instance dans une transaction. Retourne l'instance."""
         options_lien = RevitLinkOptions(bool(reglages["relatif"]))
+        journal.append(u"Etape : creation du lien dans la maquette")
         t, av = demarrer(u"STR - Import IFC")
         try:
             if hasattr(RevitLinkType, "CreateFromIFC"):
@@ -524,6 +527,7 @@ try:
         cible = os.path.join(dossier, nom_valide(nom_sans_ext(chemin)) + u".rvt")
         opts = options_import(reglages, "Open", None, journal)
         t0 = time.time()
+        journal.append(u"Etape : ouverture de l'IFC (OpenIFCDocument, Open)")
         d = ouvrir_ifc(chemin, opts)
         try:
             try:
@@ -562,6 +566,7 @@ try:
             self._journal = []
             self._rapport = None
             self._detail_erreur = u""
+            self._message_erreur = u""
             self.Nom = os.path.basename(chemin)
             try:
                 self.Taille = fmt_mo(os.path.getsize(chemin))
@@ -1237,6 +1242,7 @@ try:
                         nb_ok += 1
                     except Exception as ex:
                         ligne.Statut = u"ERREUR"
+                        ligne._message_erreur = u"{0}".format(ex)
                         ligne._detail_erreur = u"{0}\n\n{1}".format(
                             ex, traceback.format_exc())
                         nb_err += 1
@@ -1251,11 +1257,17 @@ try:
                 duree, nb_ok, nb_err, u" (interrompu)" if etat["stop"] else u"")
             afficher_detail()
             icone = MessageBoxImage.Information if nb_err == 0 else MessageBoxImage.Warning
-            MessageBox.Show(
-                u"{0} fichier(s) traité(s), {1} erreur(s).\n\nLe détail de chaque "
-                u"fichier (journal, catégories obtenues dans Revit) est affiché "
-                u"à droite quand on sélectionne sa ligne.".format(nb_ok, nb_err),
-                TOOL_NAME, MessageBoxButton.OK, icone)
+            texte = u"{0} fichier(s) traité(s), {1} erreur(s).".format(nb_ok, nb_err)
+            en_erreur = [l for l in a_traiter if l.Statut == u"ERREUR"]
+            for l in en_erreur[:3]:
+                etape = [j for j in l._journal if j.startswith(u"Etape")]
+                texte += u"\n\n{0}\n  {1}\n  Erreur : {2}".format(
+                    l.Nom, etape[-1] if etape else u"(avant la première étape)",
+                    l._message_erreur)
+            texte += (u"\n\nLe détail complet (journal, trace Python, catégories "
+                      u"obtenues) est en bas du panneau de droite ; le bouton "
+                      u"\u00ab Copier le rapport \u00bb le copie.")
+            MessageBox.Show(texte, TOOL_NAME, MessageBoxButton.OK, icone)
 
         def on_closing(s, e):
             if etat["occupe"]:
