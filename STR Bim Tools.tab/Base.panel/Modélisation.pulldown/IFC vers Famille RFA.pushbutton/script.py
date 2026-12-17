@@ -2,7 +2,7 @@
 # =============================================================================
 # CONFIG
 # =============================================================================
-SCRIPT_VERSION = "2.2.0"
+SCRIPT_VERSION = "2.3.0"
 SCRIPT_AUTHOR  = "Tony VARIN"
 TOOL_NAME      = "IFC vers Famille RFA"
 # =============================================================================
@@ -25,6 +25,7 @@ TOOL_NAME      = "IFC vers Famille RFA"
 #     piece dont l'union echoue reste un solide separe, rien n'est perdu.
 #
 #     2.2.0 : coupes IfcBooleanResult DIFFERENCE entre volumes a facettes
+#     2.3.0 : zone de depot (glisser-deposer de fichiers IFC ou d'un dossier)
 #     (extremite d'un tube RRW coupee par sa coiffe), soustraites comme les
 #     trous mais sans allongement.
 #
@@ -819,7 +820,7 @@ try:
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PLACEHOLDER" Width="1280" Height="720" MinWidth="900" MinHeight="520"
-        WindowStartupLocation="CenterScreen" Background="White" ResizeMode="CanResize">
+        WindowStartupLocation="CenterScreen" Background="White" ResizeMode="CanResize" AllowDrop="True">
       <Grid>
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
@@ -896,7 +897,21 @@ try:
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
+          <Border x:Name="zone_depot" Grid.Row="2" Grid.Column="0" Background="#F4F8FC"
+                  BorderBrush="#C0D0E0" BorderThickness="0,1,0,0" Padding="8" AllowDrop="True">
+            <Grid Height="56">
+              <Rectangle Stroke="#2F6496" StrokeThickness="1.5" StrokeDashArray="4 3"
+                         RadiusX="6" RadiusY="6" Fill="Transparent"/>
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock x:Name="lbl_depot" FontSize="12" FontWeight="SemiBold"
+                           Foreground="#2F6496" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="lbl_depot2" FontSize="10" Foreground="#888888"
+                           HorizontalAlignment="Center" Margin="0,2,0,0"/>
+              </StackPanel>
+            </Grid>
+          </Border>
           <Border Grid.Row="0" Grid.Column="0" Background="#F5F5F5" BorderBrush="#C0D0E0"
                   BorderThickness="0,0,0,1" Padding="8,5">
             <StackPanel Orientation="Horizontal">
@@ -934,10 +949,10 @@ try:
                                   Width="130" IsReadOnly="True"/>
             </DataGrid.Columns>
           </DataGrid>
-          <GridSplitter Grid.Row="0" Grid.Column="1" Grid.RowSpan="2" Width="5"
+          <GridSplitter Grid.Row="0" Grid.Column="1" Grid.RowSpan="3" Width="5"
                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                         Background="#C0D0E0"/>
-          <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="2">
+          <Border Grid.Row="0" Grid.Column="2" Grid.RowSpan="3">
             <DockPanel>
               <Border DockPanel.Dock="Top" Background="#F5F5F5" BorderBrush="#C0D0E0"
                       BorderThickness="0,0,0,1" Padding="8,5">
@@ -1005,6 +1020,9 @@ try:
         win.FindName("lbl_out").Text     = u"Dossier sortie :"
         win.FindName("lbl_rft").Text     = u"Gabarit (.rft) :"
         win.FindName("lbl_hint").Text    = u"Double-clic : journal du fichier"
+        win.FindName("lbl_depot").Text   = u"D\u00e9poser ici des fichiers IFC ou un dossier"
+        win.FindName("lbl_depot2").Text  = (u"Les fichiers d\u00e9pos\u00e9s s'ajoutent \u00e0 la liste "
+                                            u"(d\u00e9p\u00f4t possible partout dans la fen\u00eatre)")
         txt_journal = win.FindName("txt_journal")
         win.FindName("lbl_journal").Text = u"Journal"
         win.FindName("btn_copier_journal").Content = u"Copier"
@@ -1123,6 +1141,90 @@ try:
             _refresh_dg()
             _update_count()
             _update_btn()
+
+        zone_depot = win.FindName("zone_depot")
+
+        def _ajouter_fichiers(chemins):
+            # Ajoute des IFC a la liste sans la vider ; rend (ajoutes, doublons).
+            connus = set(os.path.normcase(os.path.abspath(r._path)) for r in rows)
+            ajoutes = 0
+            doublons = 0
+            for c in chemins:
+                if not c.lower().endswith(u".ifc") or not os.path.isfile(c):
+                    continue
+                cle = os.path.normcase(os.path.abspath(c))
+                if cle in connus:
+                    doublons += 1
+                    continue
+                connus.add(cle)
+                rows.append(IfcRow(c))
+                ajoutes += 1
+            return ajoutes, doublons
+
+        def _zone_survol(actif):
+            try:
+                zone_depot.Background = SolidColorBrush(
+                    Color.FromRgb(0xD0, 0xE4, 0xF7) if actif
+                    else Color.FromRgb(0xF4, 0xF8, 0xFC))
+            except Exception:
+                pass
+
+        def on_drag_over(s, e):
+            try:
+                if e.Data.GetDataPresent(SW.DataFormats.FileDrop):
+                    e.Effects = SW.DragDropEffects.Copy
+                    _zone_survol(True)
+                else:
+                    e.Effects = SW.DragDropEffects.None
+                e.Handled = True
+            except Exception:
+                pass
+
+        def on_drag_leave(s, e):
+            _zone_survol(False)
+
+        def on_drop(s, e):
+            _zone_survol(False)
+            try:
+                e.Handled = True
+                if not win.FindName("btn_close").IsEnabled:
+                    return  # conversion en cours : liste figee
+                if not e.Data.GetDataPresent(SW.DataFormats.FileDrop):
+                    return
+                chemins = []
+                ignores = 0
+                for c in e.Data.GetData(SW.DataFormats.FileDrop):
+                    if os.path.isdir(c):
+                        for f in sorted(os.listdir(c)):
+                            if f.lower().endswith(u".ifc"):
+                                chemins.append(os.path.join(c, f))
+                    elif c.lower().endswith(u".ifc"):
+                        chemins.append(c)
+                    else:
+                        ignores += 1
+                ajoutes, doublons = _ajouter_fichiers(chemins)
+                if ajoutes and not txt_out.Text.strip():
+                    txt_out.Text = os.path.dirname(chemins[0])
+                    prefs["out_folder"] = txt_out.Text
+                    save_prefs(prefs)
+                _refresh_dg()
+                _update_count()
+                _update_btn()
+                msg = u"D\u00e9p\u00f4t : {} fichier(s) ajout\u00e9(s)".format(ajoutes)
+                if doublons:
+                    msg += u", {} d\u00e9j\u00e0 dans la liste".format(doublons)
+                if ignores:
+                    msg += u", {} ignor\u00e9(s) (pas un .ifc)".format(ignores)
+                _journal(msg)
+            except Exception as ex:
+                try:
+                    _journal(u"D\u00e9p\u00f4t refus\u00e9 : {}".format(ex))
+                except Exception:
+                    pass
+
+        win.DragOver  += on_drag_over
+        win.DragLeave += on_drag_leave
+        win.Drop      += on_drop
 
         def on_src(s, e):
             folder = browse_folder(txt_src.Text)
