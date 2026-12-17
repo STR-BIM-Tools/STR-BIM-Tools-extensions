@@ -25,9 +25,10 @@ TOOL_NAME      = "IFC vers Famille RFA"
 #     piece dont l'union echoue reste un solide separe, rien n'est perdu.
 #
 #     2.2.0 : coupes IfcBooleanResult DIFFERENCE entre volumes a facettes
-#     2.3.0 : zone de depot (glisser-deposer de fichiers IFC ou d'un dossier)
 #     (extremite d'un tube RRW coupee par sa coiffe), soustraites comme les
 #     trous mais sans allongement.
+#
+#     2.3.0 : zone de depot (glisser-deposer de fichiers IFC ou d'un dossier)
 #
 #  2. Repli, si l'IFC contient autre chose que des facettes (extrusions,
 #     booleens...) : app.OpenIFCDocument(ifc) -> export SAT -> import SAT
@@ -1175,7 +1176,7 @@ try:
                     e.Effects = SW.DragDropEffects.Copy
                     _zone_survol(True)
                 else:
-                    e.Effects = SW.DragDropEffects.None
+                    e.Effects = getattr(SW.DragDropEffects, "None")
                 e.Handled = True
             except Exception:
                 pass
